@@ -6,7 +6,7 @@
 use gtk::prelude::*;
 
 /// Configures baseline AT-SPI metadata for a document/page/artboard canvas widget.
-pub fn configure_canvas_a11y(widget: &impl IsA<gtk::Widget>, label: &str, description: &str) {
+pub fn configure_canvas_a11y(widget: &(impl IsA<gtk::Widget> + IsA<gtk::Accessible>), label: &str, description: &str) {
     widget.update_property(&[
         gtk::accessible::Property::Label(label),
         gtk::accessible::Property::Description(description),
