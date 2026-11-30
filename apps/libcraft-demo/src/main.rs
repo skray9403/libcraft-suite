@@ -1,6 +1,7 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use libcraft_core::pdf::PdfDocument;
 use libcraft_core::{CraftAppKind, commands_for, render_preview_rgba8};
 use libcraft_gtk::adw::prelude::*;
 use libcraft_gtk::canvas::TextureCanvas;
@@ -29,6 +30,16 @@ struct AppMeta {
 
 const APPS: [AppMeta; 4] = [
     AppMeta {
+        kind: CraftAppKind::LibPDF,
+        name: "LibPDF",
+        doc_title: "No PDF Open (Press Ctrl+O)",
+        subtitle: "hayro Pure-Rust PDF Engine",
+        accent_rgb: [0xD9, 0x30, 0x25],
+        sidebar_items: &["Open a .pdf file via Ctrl+O"],
+        inspector_rows: &[("Engine", "hayro 0.7 (CPU RGBA)"), ("Status", "Ready to open .pdf")],
+        toolbar_cmds: &["file.open", "view.zoomIn", "view.zoomOut", "view.zoomReset", "file.print"],
+    },
+    AppMeta {
         kind: CraftAppKind::LibWord,
         name: "LibWord",
         doc_title: "Open Studio Handbook",
@@ -36,7 +47,7 @@ const APPS: [AppMeta; 4] = [
         accent_rgb: [0x1A, 0x73, 0xE8],
         sidebar_items: &["1. Open Studio Handbook", "   Why share a studio?", "   What we agree on", "2. Membership"],
         inspector_rows: &[("Style", "Body Text · 12 pt"), ("Margins", "2.54 cm"), ("Words", "1,428")],
-        toolbar_cmds: &["file.open", "file.save", "edit.undo", "edit.redo", "format.bold", "format.italic", "format.underline", "format.alignLeft", "format.alignCenter"],
+        toolbar_cmds: &["file.open", "file.save", "edit.undo", "edit.redo", "format.bold", "format.italic", "format.underline"],
     },
     AppMeta {
         kind: CraftAppKind::LibGrid,
@@ -46,17 +57,7 @@ const APPS: [AppMeta; 4] = [
         accent_rgb: [0x18, 0x80, 0x38],
         sidebar_items: &["Sheet 1 · Q4 Budget", "Sheet 2 · Summary", "Sheet 3 · Charts"],
         inspector_rows: &[("Active Cell", "C4 (=SUM(C2:C3))"), ("Number Format", "Currency ($)"), ("Freeze", "Row 1")],
-        toolbar_cmds: &["file.open", "file.save", "edit.undo", "edit.redo", "format.bold", "format.alignLeft", "format.alignRight"],
-    },
-    AppMeta {
-        kind: CraftAppKind::LibPDF,
-        name: "LibPDF",
-        doc_title: "Architecture_Spec.pdf",
-        subtitle: "Page 1 of 12 · hayro",
-        accent_rgb: [0xD9, 0x30, 0x25],
-        sidebar_items: &["Page 1 · Architecture", "Page 2 · GTK4 Shell", "Page 3 · Packaging", "Page 4 · Benchmarks"],
-        inspector_rows: &[("Renderer", "hayro (CPU RGBA)"), ("Page Size", "A4 · 210 × 297 mm"), ("Security", "Unlocked")],
-        toolbar_cmds: &["file.open", "file.print", "file.exportPdf", "edit.find", "view.zoomIn", "view.zoomOut", "view.zoomReset"],
+        toolbar_cmds: &["file.open", "file.save", "edit.undo", "edit.redo", "format.bold"],
     },
     AppMeta {
         kind: CraftAppKind::LibFig,
@@ -64,17 +65,24 @@ const APPS: [AppMeta; 4] = [
         doc_title: "Mobile App UI.figcraft",
         subtitle: "2 Artboards · tiny-skia",
         accent_rgb: [0x84, 0x30, 0xCE],
-        sidebar_items: &["# Home Screen (390×620)", "  ▭ Top App Bar", "  ▭ Hero Feature Card", "  ▭ Primary Pill CTA", "# Profile Details"],
+        sidebar_items: &["# Home Screen (390×620)", "  ▭ Top App Bar", "  ▭ Hero Feature Card", "  ▭ Primary Pill CTA"],
         inspector_rows: &[("Auto Layout", "Vertical · 12 px gap"), ("Corner Radius", "16 px"), ("Export", "PNG 2× / SVG")],
-        toolbar_cmds: &["file.open", "file.save", "edit.undo", "edit.redo", "view.zoomIn", "view.zoomOut", "view.zoomReset"],
+        toolbar_cmds: &["file.open", "file.save", "edit.undo", "edit.redo", "view.zoomIn", "view.zoomOut"],
     },
 ];
+
+struct LoadedPdf {
+    filename: String,
+    doc: PdfDocument,
+    current_page: usize,
+}
 
 fn main() -> gtk::glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
 
     app.connect_activate(|app| {
         let active_idx = Rc::new(Cell::new(0_usize));
+        let loaded_pdf: Rc<RefCell<Option<LoadedPdf>>> = Rc::new(RefCell::new(None));
 
         let shell = LibCraftShell::new(
             app,
@@ -89,13 +97,11 @@ fn main() -> gtk::glib::ExitCode {
             },
         );
 
-        // Native GNOME HeaderBar suite switcher (LibWord / LibGrid / LibPDF / LibFig)
         let app_names: Vec<&str> = APPS.iter().map(|a| a.name).collect();
         let switcher = gtk::DropDown::from_strings(&app_names);
         switcher.set_tooltip_text(Some("Switch LibCraft App"));
         shell.header_bar.pack_start(&switcher);
 
-        // Contextual flat single-row Adwaita toolbar
         let format_bar = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(4)
@@ -107,7 +113,6 @@ fn main() -> gtk::glib::ExitCode {
         format_bar.add_css_class("toolbar");
         shell.add_top_toolbar(&format_bar);
 
-        // Shared GPU-composited TextureCanvas (LibWord / LibPDF / LibFig) + Grid view (LibGrid)
         let canvas = TextureCanvas::new("LibCraft Engine Canvas");
         let content_stack = gtk::Stack::new();
         content_stack.add_named(canvas.widget(), Some("canvas"));
@@ -115,6 +120,123 @@ fn main() -> gtk::glib::ExitCode {
 
         let tab_page = shell.tab_view.append(&content_stack);
         tab_page.set_title(APPS[0].doc_title);
+
+        let render_pdf_page_ui: Rc<dyn Fn(usize)> = {
+            let loaded_pdf = Rc::clone(&loaded_pdf);
+            let canvas = canvas.clone();
+            let window_title = shell.window_title.clone();
+            let right_split = shell.right_split.clone();
+            let toast_overlay = shell.toast_overlay.clone();
+            Rc::new(move |page_idx: usize| {
+                let mut guard = loaded_pdf.borrow_mut();
+                let Some(state) = guard.as_mut() else { return };
+                let total = state.doc.page_count();
+                if page_idx >= total {
+                    return;
+                }
+                state.current_page = page_idx;
+                match state.doc.render_page(page_idx, 1.75) {
+                    Ok(rendered) => {
+                        let m = canvas.set_rgba8(rendered.width as i32, rendered.height as i32, rendered.rgba);
+                        window_title.set_title(&state.filename);
+                        window_title.set_subtitle(&format!("Page {} of {} · hayro", page_idx + 1, total));
+
+                        let group = adw::PreferencesGroup::builder()
+                            .title("LibPDF Inspector")
+                            .margin_top(12)
+                            .margin_bottom(12)
+                            .margin_start(12)
+                            .margin_end(12)
+                            .build();
+                        group.add(&adw::ActionRow::builder().title("Page").subtitle(format!("{} / {}", page_idx + 1, total)).build());
+                        group.add(&adw::ActionRow::builder().title("Raster Size").subtitle(format!("{} × {} px", rendered.width, rendered.height)).build());
+                        group.add(&adw::ActionRow::builder().title("GPU Upload").subtitle(format!("{:.2} ms", m.upload_duration.as_secs_f64() * 1000.0)).build());
+                        right_split.set_sidebar(Some(&group));
+                    }
+                    Err(e) => {
+                        toast_overlay.add_toast(adw::Toast::new(&format!("Render error: {e}")));
+                    }
+                }
+            })
+        };
+
+        let rebuild_pdf_sidebar: Rc<dyn Fn()> = {
+            let loaded_pdf = Rc::clone(&loaded_pdf);
+            let left_split = shell.left_split.clone();
+            let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+            Rc::new(move || {
+                let guard = loaded_pdf.borrow();
+                let Some(state) = guard.as_ref() else { return };
+                let total = state.doc.page_count();
+                let nav = gtk::ListBox::new();
+                nav.add_css_class("navigation-sidebar");
+                for i in 0..total {
+                    let row = gtk::ListBoxRow::new();
+                    let lbl = gtk::Label::builder()
+                        .label(format!("Page {}", i + 1))
+                        .xalign(0.0)
+                        .margin_top(6)
+                        .margin_bottom(6)
+                        .margin_start(10)
+                        .margin_end(10)
+                        .build();
+                    row.set_child(Some(&lbl));
+                    nav.append(&row);
+                }
+                let render_cb = Rc::clone(&render_pdf_page_ui);
+                nav.connect_row_activated(move |_, row| {
+                    let idx = row.index().max(0) as usize;
+                    render_cb(idx);
+                });
+                let scroller = gtk::ScrolledWindow::builder().vexpand(true).child(&nav).build();
+                left_split.set_sidebar(Some(&scroller));
+            })
+        };
+
+        let open_pdf_action: Rc<dyn Fn()> = {
+            let win = shell.window.clone();
+            let loaded_pdf = Rc::clone(&loaded_pdf);
+            let toast_overlay = shell.toast_overlay.clone();
+            let tab_page = tab_page.clone();
+            let content_stack = content_stack.clone();
+            let switcher = switcher.clone();
+            let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+            let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
+            Rc::new(move || {
+                let loaded_pdf = Rc::clone(&loaded_pdf);
+                let toast_overlay = toast_overlay.clone();
+                let tab_page = tab_page.clone();
+                let content_stack = content_stack.clone();
+                let switcher = switcher.clone();
+                let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+                let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
+                open_file_dialog(&win, "Open PDF Document", move |path| {
+                    match PdfDocument::open_file(&path) {
+                        Ok(doc) => {
+                            let filename = path
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "Document.pdf".into());
+                            let count = doc.page_count();
+                            *loaded_pdf.borrow_mut() = Some(LoadedPdf {
+                                filename: filename.clone(),
+                                doc,
+                                current_page: 0,
+                            });
+                            switcher.set_selected(0);
+                            tab_page.set_title(&filename);
+                            content_stack.set_visible_child_name("canvas");
+                            rebuild_pdf_sidebar();
+                            render_pdf_page_ui(0);
+                            toast_overlay.add_toast(adw::Toast::new(&format!("Opened {filename} ({count} pages)")));
+                        }
+                        Err(err) => {
+                            toast_overlay.add_toast(adw::Toast::new(&err));
+                        }
+                    }
+                });
+            })
+        };
 
         let rebuild_app_view = {
             let window_title = shell.window_title.clone();
@@ -125,6 +247,10 @@ fn main() -> gtk::glib::ExitCode {
             let canvas = canvas.clone();
             let content_stack = content_stack.clone();
             let tab_page = tab_page.clone();
+            let open_pdf_action = Rc::clone(&open_pdf_action);
+            let loaded_pdf = Rc::clone(&loaded_pdf);
+            let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
+            let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
 
             move |idx: usize| {
                 let meta = APPS[idx];
@@ -132,7 +258,6 @@ fn main() -> gtk::glib::ExitCode {
                 window_title.set_subtitle(meta.subtitle);
                 tab_page.set_title(meta.doc_title);
 
-                // Rebuild flat toolbar
                 while let Some(child) = format_bar.first_child() {
                     format_bar.remove(&child);
                 }
@@ -142,14 +267,35 @@ fn main() -> gtk::glib::ExitCode {
                         .tooltip_text(cmd)
                         .build();
                     btn.add_css_class("flat");
-                    let toast_c = toast_overlay.clone();
-                    btn.connect_clicked(move |_| {
-                        toast_c.add_toast(adw::Toast::new(&format!("Ran {cmd}")));
-                    });
+                    if cmd == "file.open" {
+                        let open_cb = Rc::clone(&open_pdf_action);
+                        btn.connect_clicked(move |_| open_cb());
+                    } else if cmd == "view.zoomIn" {
+                        let c = canvas.clone();
+                        btn.connect_clicked(move |_| { c.set_zoom(c.zoom() + 0.15); });
+                    } else if cmd == "view.zoomOut" {
+                        let c = canvas.clone();
+                        btn.connect_clicked(move |_| { c.set_zoom(c.zoom() - 0.15); });
+                    } else if cmd == "view.zoomReset" {
+                        let c = canvas.clone();
+                        btn.connect_clicked(move |_| { c.set_zoom(1.0); });
+                    } else {
+                        let toast_c = toast_overlay.clone();
+                        btn.connect_clicked(move |_| {
+                            toast_c.add_toast(adw::Toast::new(&format!("Ran {cmd}")));
+                        });
+                    }
                     format_bar.append(&btn);
                 }
 
-                // Rebuild left navigation sidebar
+                if meta.kind == CraftAppKind::LibPDF && loaded_pdf.borrow().is_some() {
+                    content_stack.set_visible_child_name("canvas");
+                    rebuild_pdf_sidebar();
+                    let cur = loaded_pdf.borrow().as_ref().map(|p| p.current_page).unwrap_or(0);
+                    render_pdf_page_ui(cur);
+                    return;
+                }
+
                 let nav = gtk::ListBox::new();
                 nav.add_css_class("navigation-sidebar");
                 for &item in meta.sidebar_items {
@@ -165,7 +311,6 @@ fn main() -> gtk::glib::ExitCode {
                 }
                 left_split.set_sidebar(Some(&nav));
 
-                // Rebuild right boxed-list inspector
                 let group = adw::PreferencesGroup::builder()
                     .title(format!("{} Inspector", meta.name))
                     .margin_top(12)
@@ -176,27 +321,14 @@ fn main() -> gtk::glib::ExitCode {
                 for &(k, v) in meta.inspector_rows {
                     group.add(&adw::ActionRow::builder().title(k).subtitle(v).build());
                 }
-                let (gtk_v, adw_v) = libcraft_gtk::runtime_versions();
-                group.add(
-                    &adw::ActionRow::builder()
-                        .title("Runtime")
-                        .subtitle(format!("GTK {}.{}.{} · Adw {}.{}.{}", gtk_v.0, gtk_v.1, gtk_v.2, adw_v.0, adw_v.1, adw_v.2))
-                        .build(),
-                );
                 right_split.set_sidebar(Some(&group));
 
-                // Switch center surface
                 if meta.kind == CraftAppKind::LibGrid {
                     content_stack.set_visible_child_name("grid");
                 } else {
                     let rgba = render_preview_rgba8(680, 860, meta.accent_rgb);
-                    let m = canvas.set_rgba8(680, 860, rgba);
+                    let _ = canvas.set_rgba8(680, 860, rgba);
                     content_stack.set_visible_child_name("canvas");
-                    toast_overlay.add_toast(adw::Toast::new(&format!(
-                        "{} ready ({:.2} ms upload)",
-                        meta.name,
-                        m.upload_duration.as_secs_f64() * 1000.0
-                    )));
                 }
             }
         };
@@ -212,7 +344,6 @@ fn main() -> gtk::glib::ExitCode {
             });
         }
 
-        // Wire window actions
         let win = shell.window.clone();
         let toast_overlay = shell.toast_overlay.clone();
         let add_action = |name: &str, cb: Box<dyn Fn()>| {
@@ -222,21 +353,15 @@ fn main() -> gtk::glib::ExitCode {
         };
 
         {
-            let win_c = win.clone();
-            let toast_c = toast_overlay.clone();
-            add_action("file-open", Box::new(move || {
-                let toast_c = toast_c.clone();
-                open_file_dialog(&win_c, "Open Document", move |path| {
-                    toast_c.add_toast(adw::Toast::new(&format!("Opened {}", path.display())));
-                });
-            }));
+            let open_cb = Rc::clone(&open_pdf_action);
+            add_action("file-open", Box::new(move || open_cb()));
         }
         {
             let win_c = win.clone();
             let toast_c = toast_overlay.clone();
             add_action("file-save", Box::new(move || {
                 let toast_c = toast_c.clone();
-                save_file_dialog(&win_c, "Save Document", "document.docx", move |path| {
+                save_file_dialog(&win_c, "Save Document", "document.pdf", move |path| {
                     toast_c.add_toast(adw::Toast::new(&format!("Saved {}", path.display())));
                 });
             }));
@@ -253,7 +378,7 @@ fn main() -> gtk::glib::ExitCode {
                     "LibCraft Suite (Fedora)",
                     APP_ID,
                     env!("CARGO_PKG_VERSION"),
-                    "Native GTK 4.14+ and libadwaita 1.5+ shell for LibWord, LibGrid, LibPDF, and LibFig.",
+                    "Native GTK 4.14+ and libadwaita 1.5+ shell with real hayro PDF rendering.",
                 );
             }));
         }
@@ -328,19 +453,12 @@ fn build_grid_view() -> gtk::Box {
         .build();
     let ref_lbl = gtk::Label::new(Some("C4"));
     ref_lbl.add_css_class("heading");
-    let fx_entry = gtk::Entry::builder()
-        .text("=SUM(C2:C3)")
-        .hexpand(true)
-        .build();
+    let fx_entry = gtk::Entry::builder().text("=SUM(C2:C3)").hexpand(true).build();
     fx_row.append(&ref_lbl);
     fx_row.append(&fx_entry);
     root.append(&fx_row);
 
-    let grid = gtk::Grid::builder()
-        .row_spacing(1)
-        .column_spacing(1)
-        .column_homogeneous(true)
-        .build();
+    let grid = gtk::Grid::builder().row_spacing(1).column_spacing(1).column_homogeneous(true).build();
     let rows = [
         ["Category", "Owner", "Q4 Budget", "Status"],
         ["Cloud CI", "Infra", "$1,200", "On Track"],
@@ -363,10 +481,7 @@ fn build_grid_view() -> gtk::Box {
         }
     }
 
-    let scroller = gtk::ScrolledWindow::builder()
-        .vexpand(true)
-        .child(&grid)
-        .build();
+    let scroller = gtk::ScrolledWindow::builder().vexpand(true).child(&grid).build();
     root.append(&scroller);
     root
 }

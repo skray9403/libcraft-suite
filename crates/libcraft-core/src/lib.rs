@@ -1,7 +1,6 @@
 //! Shared pure-Rust engine adapter & command dispatcher for both Fedora (GTK4) and Android (Compose).
-//!
-//! Each Craft engine (`wordcraft-engine`, `pdfcraft-engine`, `gridcraft-engine`, `figcraft-engine`)
-//! plugs into `SuiteCommand` and renders RGBA8 pages/artboards into a flat byte buffer.
+
+pub mod pdf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CraftAppKind {
@@ -18,7 +17,6 @@ pub struct SuiteCommand {
     pub category: &'static str,
 }
 
-/// Core shared commands across all 4 LibCraft apps.
 pub fn commands_for(app: CraftAppKind) -> Vec<SuiteCommand> {
     match app {
         CraftAppKind::LibWord => vec![
@@ -54,7 +52,6 @@ pub fn commands_for(app: CraftAppKind) -> Vec<SuiteCommand> {
     }
 }
 
-/// Renders a sample RGBA8 surface (`width * height * 4` bytes) for quick smoke testing on Fedora & Android.
 pub fn render_preview_rgba8(width: u32, height: u32, accent_rgb: [u8; 3]) -> Vec<u8> {
     let mut buf = vec![0xFA_u8; (width * height * 4) as usize];
     for y in 0..height {
@@ -74,8 +71,10 @@ pub fn render_preview_rgba8(width: u32, height: u32, accent_rgb: [u8; 3]) -> Vec
 #[cfg(target_os = "android")]
 mod android_jni {
     use jni::JNIEnv;
-    use jni::objects::JClass;
-    use jni::sys::jstring;
+    use jni::objects::{JByteArray, JClass};
+    use jni::sys::{jbyteArray, jfloat, jint, jstring};
+
+    use crate::pdf::PdfDocument;
 
     #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_engineVersion<'local>(
@@ -83,8 +82,58 @@ mod android_jni {
         _class: JClass<'local>,
     ) -> jstring {
         let out = env
-            .new_string(concat!("libcraft-core ", env!("CARGO_PKG_VERSION")))
+            .new_string(concat!("libcraft-core ", env!("CARGO_PKG_VERSION"), " (hayro PDF)"))
             .expect("valid JNI string");
         out.into_raw()
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_pdfPageCount<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        pdf_bytes: JByteArray<'local>,
+    ) -> jint {
+        let Ok(bytes) = env.convert_byte_array(pdf_bytes) else {
+            return -1;
+        };
+        match PdfDocument::open_bytes(bytes) {
+            Ok(doc) => doc.page_count() as jint,
+            Err(_) => -1,
+        }
+    }
+
+    /// Returns `[width: u32 BE][height: u32 BE][RGBA8 pixels...]` or empty byte array on error.
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_renderPdfPage<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        pdf_bytes: JByteArray<'local>,
+        page_index: jint,
+        scale: jfloat,
+    ) -> jbyteArray {
+        let empty = || {
+            env.byte_array_from_slice(&[])
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        };
+        if page_index < 0 {
+            return empty();
+        }
+        let Ok(bytes) = env.convert_byte_array(pdf_bytes) else {
+            return empty();
+        };
+        let Ok(doc) = PdfDocument::open_bytes(bytes) else {
+            return empty();
+        };
+        let Ok(page) = doc.render_page(page_index as usize, scale) else {
+            return empty();
+        };
+        let mut packed = Vec::with_capacity(8 + page.rgba.len());
+        packed.extend_from_slice(&page.width.to_be_bytes());
+        packed.extend_from_slice(&page.height.to_be_bytes());
+        packed.extend_from_slice(&page.rgba);
+        env.byte_array_from_slice(&packed)
+            .map(|a| a.into_raw())
+            .unwrap_or_else(|_| empty())
     }
 }
