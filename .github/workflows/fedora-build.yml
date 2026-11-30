@@ -21,7 +21,7 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             gcc pkgconf-pkg-config git curl ca-certificates \
             gtk4-devel libadwaita-devel rust cargo clippy
-          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_x86_64.rpm -o /tmp/nfpm.rpm
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm-2.49.0-1.x86_64.rpm -o /tmp/nfpm.rpm
           dnf install -y /tmp/nfpm.rpm
 
       - name: Checkout repository
