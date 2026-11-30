@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LibCraft
+Comment=Native GNOME GTK4 and libadwaita productivity suite (LibPDF, LibWord, LibGrid, LibFig)
+Exec=libcraft %U
+Icon=application-pdf
+Terminal=false
+Categories=Office;Graphics;GTK;
+MimeType=application/pdf;
+StartupNotify=true

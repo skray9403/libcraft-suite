@@ -3,8 +3,16 @@ package io.github.skray9403.libcraft
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -242,6 +250,11 @@ fun LibCraftSuiteRoot(
     var docsCenter by remember { mutableStateOf(false) }
     var gridCell by remember { mutableStateOf("C4") }
     var pdfHighlight by remember { mutableStateOf(true) }
+    var pdfBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pdfPageCount by remember { mutableIntStateOf(0) }
+    var pdfPageIndex by remember { mutableIntStateOf(0) }
+    var pdfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var pdfName by remember { mutableStateOf<String?>(null) }
     var figTool by remember { mutableStateOf("Move") }
     var figSel by remember { mutableIntStateOf(0) }
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -253,8 +266,49 @@ fun LibCraftSuiteRoot(
     val rootScroll = rememberScrollState()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     fun showMsg(msg: String) {
         scope.launch { snackbar.showSnackbar(msg) }
+    }
+
+    fun loadPdfPage(bytes: ByteArray, index: Int) {
+        scope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                NativeBridge.renderPdfBitmap(bytes, index, 1.6f)
+            }
+            if (bmp != null) {
+                pdfPageIndex = index
+                pdfBitmap = bmp
+            } else {
+                showMsg("Could not render page ${index + 1}")
+            }
+        }
+    }
+
+    val openPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes != null) {
+                    val count = withContext(Dispatchers.IO) { NativeBridge.safePdfPageCount(bytes) }
+                    if (count > 0) {
+                        pdfBytes = bytes
+                        pdfPageCount = count
+                        pdfName = uri.lastPathSegment?.substringAfterLast('/') ?: "Document.pdf"
+                        onSelectApp(SuiteApp.LibPDF)
+                        route = DockRoute.Root
+                        loadPdfPage(bytes, 0)
+                        showMsg("Opened PDF ($count pages)")
+                    } else {
+                        showMsg("Invalid or unsupported PDF")
+                    }
+                }
+            }
+        }
     }
 
     PredictiveBackHandler(enabled = route != DockRoute.Root) { events ->
@@ -300,6 +354,10 @@ fun LibCraftSuiteRoot(
                     gridCell = gridCell,
                     onSelectCell = {},
                     pdfHighlight = pdfHighlight,
+                    pdfBitmap = pdfBitmap,
+                    pdfPageIndex = pdfPageIndex,
+                    pdfPageCount = pdfPageCount,
+                    onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
                     figTool = figTool,
                     figSel = figSel,
                     onSelectFigNode = {},
@@ -342,6 +400,10 @@ fun LibCraftSuiteRoot(
                     gridCell = gridCell,
                     onSelectCell = { gridCell = it },
                     pdfHighlight = pdfHighlight,
+                    pdfBitmap = pdfBitmap,
+                    pdfPageIndex = pdfPageIndex,
+                    pdfPageCount = pdfPageCount,
+                    onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
                     figTool = figTool,
                     figSel = figSel,
                     onSelectFigNode = { figSel = it },
@@ -422,7 +484,7 @@ fun LibCraftSuiteRoot(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = activeApp.docTitle,
+                            text = if (activeApp == SuiteApp.LibPDF && pdfName != null) "$pdfName (${pdfPageIndex + 1}/$pdfPageCount)" else activeApp.docTitle,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -517,10 +579,20 @@ fun LibCraftSuiteRoot(
                             FmtPillChip("Cell A̲", false) { route = DockRoute.Inspector }
                         }
                         SuiteApp.LibPDF -> {
+                            FmtPillChip("Open PDF", false) { openPdfLauncher.launch(arrayOf("application/pdf")) }
+                            if (pdfBytes != null && pdfPageCount > 1) {
+                                FmtPillChip("◀ Prev", false) {
+                                    pdfBytes?.let { b ->
+                                        if (pdfPageIndex > 0) loadPdfPage(b, pdfPageIndex - 1)
+                                    }
+                                }
+                                FmtPillChip("Next ▶", false) {
+                                    pdfBytes?.let { b ->
+                                        if (pdfPageIndex + 1 < pdfPageCount) loadPdfPage(b, pdfPageIndex + 1)
+                                    }
+                                }
+                            }
                             FmtPillChip("Highlight", pdfHighlight) { pdfHighlight = !pdfHighlight }
-                            FmtPillChip("Note", false) { showMsg("Added Sticky Note") }
-                            FmtPillChip("Ink", false) { showMsg("Freehand Ink active") }
-                            FmtPillChip("Redact", false) { showMsg("Redaction active") }
                         }
                         SuiteApp.LibFig -> {
                             listOf("Move", "Frame", "Pen", "Text").forEach { tool ->
@@ -612,6 +684,10 @@ fun LibCraftSuiteRoot(
                         )
                         MenuActionRow("Switch Suite App", trailing = Icons.Rounded.ChevronRight) {
                             subMenuOpen = true
+                        }
+                        MenuActionRow("Open PDF…") {
+                            menuOpen = false
+                            openPdfLauncher.launch(arrayOf("application/pdf"))
                         }
                         MenuActionRow("Export Strict PDF") {
                             menuOpen = false
@@ -953,6 +1029,10 @@ private fun RootWorkspaceContent(
     gridCell: String,
     onSelectCell: (String) -> Unit,
     pdfHighlight: Boolean,
+    pdfBitmap: ImageBitmap?,
+    pdfPageIndex: Int,
+    pdfPageCount: Int,
+    onOpenPdf: () -> Unit,
     figTool: String,
     figSel: Int,
     onSelectFigNode: (Int) -> Unit,
@@ -1074,28 +1154,43 @@ private fun RootWorkspaceContent(
             }
 
             SuiteApp.LibPDF -> {
-                listOf(1, 2).forEach { pageNum ->
+                if (pdfBitmap != null) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = Color.White,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.fillMaxWidth(),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer(scaleX = zoom, scaleY = zoom),
                     ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
+                        Image(
+                            bitmap = pdfBitmap,
+                            contentDescription = "Rendered PDF Page ${pdfPageIndex + 1} of $pdfPageCount",
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenPdf),
+                    ) {
+                        Column(modifier = Modifier.padding(22.dp)) {
                             Text(
-                                text = if (pageNum == 1) "LibCraft Architecture Spec" else "Page 2 — OCR & Redaction",
+                                text = "Tap to Open a Real PDF",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF1F1F1F),
+                                color = MaterialTheme.colorScheme.primary,
                             )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
-                                text = if (pageNum == 1) "Google Drive PDF simplicity paired with floating pill chrome and hayro page rendering." else "Switch to Annotate on the bottom dock to toggle highlights, sticky notes, and redaction.",
+                                text = "Rendered natively in pure Rust (hayro 0.7) via libcraft_core.so. Pinch to zoom and switch pages from the Annotate pill.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF3C4043),
-                                modifier = Modifier
-                                    .background(if (pageNum == 1 && pdfHighlight) Color(0x66FBBC04) else Color.Transparent, RoundedCornerShape(4.dp))
-                                    .padding(2.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

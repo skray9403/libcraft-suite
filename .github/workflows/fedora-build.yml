@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   fedora:
-    name: Build Fedora (GTK 4.14+ / libadwaita 1.5+)
+    name: Build Fedora (.rpm + binary, GTK 4.14+ / libadwaita 1.5+)
     runs-on: ubuntu-latest
     container:
       image: fedora:latest
@@ -21,6 +21,8 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             gcc pkgconf-pkg-config git curl ca-certificates \
             gtk4-devel libadwaita-devel rust cargo clippy
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.41.1/nfpm_2.41.1_x86_64.rpm -o /tmp/nfpm.rpm
+          dnf install -y /tmp/nfpm.rpm
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,12 +32,17 @@ jobs:
           cargo test -p libcraft-core -p libcraft-gtk
           cargo clippy -p libcraft-core -p libcraft-gtk -p libcraft-demo --all-targets || true
 
-      - name: Build Fedora release binary
-        run: cargo build --release -p libcraft-demo
+      - name: Build Fedora release binary & .rpm package
+        run: |
+          cargo build --release -p libcraft-demo
+          mkdir -p dist-fedora
+          cp target/release/libcraft-demo dist-fedora/libcraft-x86_64
+          nfpm package -f packaging/fedora/nfpm.yaml -p rpm -t dist-fedora/libcraft-0.1.0-1.x86_64.rpm
+          ls -lh dist-fedora/
 
-      - name: Upload Fedora binary artifact
+      - name: Upload Fedora .rpm and binary artifacts
         uses: actions/upload-artifact@v4
         with:
           name: libcraft-fedora-x86_64
-          path: target/release/libcraft-demo
+          path: dist-fedora/
           if-no-files-found: error

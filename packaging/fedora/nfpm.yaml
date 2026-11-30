@@ -1,0 +1,16 @@
+name: libcraft
+arch: amd64
+platform: linux
+version: 0.1.0
+release: 1
+maintainer: Skray9403
+description: Native GNOME GTK4 + libadwaita productivity suite powered by pure-Rust engines
+license: MIT OR Apache-2.0
+depends:
+  - gtk4
+  - libadwaita
+contents:
+  - src: target/release/libcraft-demo
+    dst: /usr/bin/libcraft
+  - src: packaging/fedora/io.github.skray9403.LibCraft.desktop
+    dst: /usr/share/applications/io.github.skray9403.LibCraft.desktop
