@@ -1,0 +1,39 @@
+name: Fedora GTK4 Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fedora:
+    name: Build Fedora (GTK 4.14+ / libadwaita 1.5+)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install Fedora GTK4, libadwaita, and Rust toolchain
+        run: |
+          dnf install -y --setopt=install_weak_deps=False             gcc pkgconf-pkg-config git curl ca-certificates             gtk4-devel libadwaita-devel rust cargo clippy
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Lint & Test Fedora workspace
+        run: |
+          cargo clippy -p libcraft-core -p libcraft-gtk -p libcraft-demo --all-targets -- -D warnings
+          cargo test -p libcraft-core -p libcraft-gtk
+
+      - name: Build Fedora release binary
+        run: cargo build --release -p libcraft-demo
+
+      - name: Upload Fedora binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libcraft-fedora-x86_64
+          path: target/release/libcraft-demo
+          if-no-files-found: error

@@ -1,0 +1,11 @@
+[package]
+name = "libcraft-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared native GTK 4.14+ and libadwaita 1.5+ application shell for the LibCraft GNOME productivity suite."
+
+[dependencies]
+gtk.workspace = true
+adw.workspace = true

@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/libcraft-core",
+    "crates/libcraft-gtk",
+    "apps/libcraft-demo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.82"
+
+[workspace.dependencies]
+gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
