@@ -23,10 +23,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: "platforms;android-37 build-tools;37.0.0 ndk;28.0.13004108"
+      - name: Install Android SDK 36 & NDK 28
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
 
       - name: Install Rust & cargo-ndk
         uses: dtolnay/rust-toolchain@stable
