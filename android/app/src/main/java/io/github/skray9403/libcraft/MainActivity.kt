@@ -6,47 +6,61 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,342 +70,1208 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlin.math.min
+import kotlin.math.pow
 
-enum class CraftSuiteApp(val label: String, val subtitle: String, val tabs: List<String>) {
-    LibWord("LibWord", "Open Studio Handbook · .docx", listOf("Read", "Format", "Insert", "Inspector")),
-    LibPDF("LibPDF", "Architecture_Spec.pdf · hayro", listOf("View", "Annotate", "Pages", "Tools")),
-    LibGrid("LibGrid", "Q4_Budget_2026.xlsx · Calc", listOf("Sheet", "Format", "Data", "Pivot")),
-    LibFig("LibFig", "Mobile App UI.figcraft · tiny-skia", listOf("Canvas", "Layers", "Design", "Proto")),
+enum class SuiteApp(
+    val label: String,
+    val docTitle: String,
+    val tabs: Pair<String, String>,
+    val inspectorTitle: String,
+    val actionIcon: ImageVector,
+    val accentLight: Color,
+    val accentSoftLight: Color,
+    val accentDark: Color,
+    val accentSoftDark: Color,
+) {
+    LibWord(
+        label = "LibWord",
+        docTitle = "Open Studio Handbook",
+        tabs = "Read" to "Format",
+        inspectorTitle = "Format & Outline",
+        actionIcon = Icons.Rounded.FormatSize,
+        accentLight = Color(0xFF1A73E8),
+        accentSoftLight = Color(0xFFD3E3FD),
+        accentDark = Color(0xFFA8C7FA),
+        accentSoftDark = Color(0xFF0842A0),
+    ),
+    LibGrid(
+        label = "LibGrid",
+        docTitle = "Q4_Budget_2026",
+        tabs = "Sheet" to "Format",
+        inspectorTitle = "Cell & Pivot",
+        actionIcon = Icons.Rounded.FormatSize,
+        accentLight = Color(0xFF188038),
+        accentSoftLight = Color(0xFFCEEAD6),
+        accentDark = Color(0xFF81C995),
+        accentSoftDark = Color(0xFF0F5223),
+    ),
+    LibPDF(
+        label = "LibPDF",
+        docTitle = "Architecture_Spec.pdf",
+        tabs = "Read" to "Annotate",
+        inspectorTitle = "Pages & OCR",
+        actionIcon = Icons.Rounded.Layers,
+        accentLight = Color(0xFFD93025),
+        accentSoftLight = Color(0xFFFAD2CF),
+        accentDark = Color(0xFFF28B82),
+        accentSoftDark = Color(0xFF8C1D18),
+    ),
+    LibFig(
+        label = "LibFig",
+        docTitle = "Mobile App UI",
+        tabs = "Canvas" to "Layers",
+        inspectorTitle = "Design Inspector",
+        actionIcon = Icons.Rounded.PlayArrow,
+        accentLight = Color(0xFF8430CE),
+        accentSoftLight = Color(0xFFE9D2FD),
+        accentDark = Color(0xFFD7AEFB),
+        accentSoftDark = Color(0xFF561D8A),
+    ),
 }
 
-data class EngineCommand(val id: String, val title: String, val category: String)
+enum class DockRoute { Root, Search, Inspector, Settings }
+
+@Immutable
+data class DockSpec(
+    val leftW: Float,
+    val leftGap: Float,
+    val centerW: Float,
+    val rightGap: Float,
+    val rightW: Float,
+    val leftIconMorph: Float,
+)
+
+private fun dockSpecFor(route: DockRoute): DockSpec = when (route) {
+    DockRoute.Root -> DockSpec(0f, 0f, 263f, 9f, 52f, 0f)
+    DockRoute.Search -> DockSpec(52f, 8f, 204f, 8f, 52f, 1f)
+    DockRoute.Inspector -> DockSpec(52f, 8f, 204f, 8f, 52f, 0f)
+    DockRoute.Settings -> DockSpec(52f, 8f, 264f, 0f, 0f, 0f)
+}
+
+private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+private fun lerpDockSpec(cur: DockSpec, prev: DockSpec, p: Float): DockSpec = DockSpec(
+    leftW = lerpF(cur.leftW, prev.leftW, p),
+    leftGap = lerpF(cur.leftGap, prev.leftGap, p),
+    centerW = lerpF(cur.centerW, prev.centerW, p),
+    rightGap = lerpF(cur.rightGap, prev.rightGap, p),
+    rightW = lerpF(cur.rightW, prev.rightW, p),
+    leftIconMorph = lerpF(cur.leftIconMorph, prev.leftIconMorph, p),
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            var activeApp by remember { mutableStateOf(SuiteApp.LibWord) }
             val dark = isSystemInDarkTheme()
-            val ctx = LocalContext.current
-            val scheme = if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            val scheme = if (dark) {
+                darkColorScheme(
+                    primary = activeApp.accentDark,
+                    primaryContainer = activeApp.accentSoftDark,
+                    onPrimaryContainer = Color(0xFFE8F0FE),
+                    surface = Color(0xFF131314),
+                    surfaceContainerLowest = Color(0xFF0E0E0F),
+                    surfaceContainer = Color(0xFF1E1F22),
+                    surfaceContainerHigh = Color(0xFF282A2C),
+                    onSurface = Color(0xFFE3E3E3),
+                    onSurfaceVariant = Color(0xFF9AA0A6),
+                    outlineVariant = Color(0xFF333537),
+                )
+            } else {
+                lightColorScheme(
+                    primary = activeApp.accentLight,
+                    primaryContainer = activeApp.accentSoftLight,
+                    onPrimaryContainer = Color(0xFF0B1C33),
+                    surface = Color(0xFFFFFFFF),
+                    surfaceContainerLowest = Color(0xFFF1F3F4),
+                    surfaceContainer = Color(0xFFF1F4F9),
+                    surfaceContainerHigh = Color(0xFFE4EAF3),
+                    onSurface = Color(0xFF1F1F1F),
+                    onSurfaceVariant = Color(0xFF5F6368),
+                    outlineVariant = Color(0xFFDADCE0),
+                )
+            }
+
             MaterialTheme(colorScheme = scheme) {
-                LibCraftAndroidRoot()
+                LibCraftSuiteRoot(
+                    activeApp = activeApp,
+                    onSelectApp = { activeApp = it },
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibCraftAndroidRoot() {
-    var activeApp by remember { mutableStateOf(CraftSuiteApp.LibWord) }
-    var activeTab by remember { mutableIntStateOf(0) }
-    var sheetOpen by remember { mutableStateOf(false) }
+fun LibCraftSuiteRoot(
+    activeApp: SuiteApp,
+    onSelectApp: (SuiteApp) -> Unit,
+) {
+    var route by remember { mutableStateOf(DockRoute.Root) }
+    var rootTab by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var backProgress by remember { mutableFloatStateOf(0f) }
+    var subMenuOpen by remember { mutableStateOf(false) }
+
+    // Per-app interactive state
+    var docsBold by remember { mutableStateOf(false) }
+    var docsItalic by remember { mutableStateOf(false) }
+    var docsCenter by remember { mutableStateOf(false) }
+    var gridCell by remember { mutableStateOf("C4") }
+    var pdfHighlight by remember { mutableStateOf(true) }
+    var figTool by remember { mutableStateOf("Move") }
+    var figSel by remember { mutableIntStateOf(0) }
     var zoom by remember { mutableFloatStateOf(1f) }
 
-    val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    // 1:1 Predictive Back state hoisted at root
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    var backDir by remember { mutableFloatStateOf(1f) }
 
-    // 1:1 Predictive Back gesture morphing on the root floating dock
-    PredictiveBackHandler(enabled = sheetOpen) { progress ->
+    val rootScroll = rememberScrollState()
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    fun showMsg(msg: String) {
+        scope.launch { snackbar.showSnackbar(msg) }
+    }
+
+    PredictiveBackHandler(enabled = route != DockRoute.Root) { events ->
         try {
-            progress.collect { backEvent ->
-                backProgress = backEvent.progress
+            events.collect { ev ->
+                backProgress = ev.progress.coerceIn(0f, 1f)
+                backDir = if (ev.swipeEdge == 0) 1f else -1f
             }
-            sheetOpen = false
-            activeTab = 0
+            route = DockRoute.Root
             backProgress = 0f
         } catch (_: CancellationException) {
             backProgress = 0f
         }
     }
 
-    val commands = remember(activeApp) {
-        when (activeApp) {
-            CraftSuiteApp.LibWord -> listOf(
-                EngineCommand("format.bold", "Toggle Bold", "Format"),
-                EngineCommand("format.italic", "Toggle Italic", "Format"),
-                EngineCommand("insert.table", "Insert Table", "Insert"),
-                EngineCommand("review.trackChanges", "Track Changes", "Review"),
-                EngineCommand("file.exportPdf", "Export PDF", "File"),
-            )
-            CraftSuiteApp.LibPDF -> listOf(
-                EngineCommand("annot.highlight", "Highlight Selection", "Annotate"),
-                EngineCommand("tools.ocr", "Run OCR", "Workflows"),
-                EngineCommand("tools.combine", "Combine PDFs", "Workflows"),
-                EngineCommand("tools.redact", "Mark for Redaction", "Security"),
-            )
-            CraftSuiteApp.LibGrid -> listOf(
-                EngineCommand("formula.sum", "Insert =SUM()", "Formulas"),
-                EngineCommand("format.currency", "Currency ($)", "Number"),
-                EngineCommand("data.sortAsc", "Sort A -> Z", "Data"),
-                EngineCommand("pivot.open", "Pivot Table Fields", "Analyze"),
-            )
-            CraftSuiteApp.LibFig -> listOf(
-                EngineCommand("tool.frame", "Frame Tool", "Tools"),
-                EngineCommand("tool.pen", "Pen Tool", "Tools"),
-                EngineCommand("layout.auto", "Auto Layout", "Design"),
-                EngineCommand("present.play", "Play Prototype", "Prototype"),
-            )
-        }
-    }
+    val canvasBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val isRootScrolled = route == DockRoute.Root && rootScroll.value > 70
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
-    ) { innerPadding ->
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(canvasBg),
+    ) {
+        // Live Root Underlay during Predictive Back scrub (p > 0.002)
+        if (route != DockRoute.Root && backProgress > 0.002f) {
+            val eased = 1f - (1f - backProgress).pow(1.45f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationX = -backDir * (1f - eased) * 16.dp.toPx()
+                        val sc = 0.94f + eased * 0.06f
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = 0.72f + eased * 0.28f
+                    },
+            ) {
+                RootWorkspaceContent(
+                    activeApp = activeApp,
+                    docsBold = docsBold,
+                    docsItalic = docsItalic,
+                    docsCenter = docsCenter,
+                    gridCell = gridCell,
+                    onSelectCell = {},
+                    pdfHighlight = pdfHighlight,
+                    figTool = figTool,
+                    figSel = figSel,
+                    onSelectFigNode = {},
+                    zoom = zoom,
+                    onZoomChange = {},
+                    scrollState = rootScroll,
+                )
+            }
+        }
+
+        // Foreground Active Screen (tracks Predictive Back 1:1)
+        val fgEased = 1f - (1f - backProgress).pow(1.45f)
+        val fgAlpha = if (backProgress < 0.62f) {
+            1f - backProgress * 0.12f
+        } else {
+            (1f - (backProgress - 0.52f) * 2.1f).coerceAtLeast(0f)
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                .padding(top = innerPadding.calculateTopPadding())
+                .graphicsLayer {
+                    if (route != DockRoute.Root && backProgress > 0f) {
+                        translationX = backDir * fgEased * 26.dp.toPx()
+                        val sc = 1f - fgEased * 0.11f
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = fgAlpha
+                        clip = true
+                        shape = RoundedCornerShape(min(28f, fgEased * 32f).dp)
+                    }
+                }
+                .background(canvasBg),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Compact Pixel-scale Top Header
-                Row(
+            when (route) {
+                DockRoute.Root -> RootWorkspaceContent(
+                    activeApp = activeApp,
+                    docsBold = docsBold,
+                    docsItalic = docsItalic,
+                    docsCenter = docsCenter,
+                    gridCell = gridCell,
+                    onSelectCell = { gridCell = it },
+                    pdfHighlight = pdfHighlight,
+                    figTool = figTool,
+                    figSel = figSel,
+                    onSelectFigNode = { figSel = it },
+                    zoom = zoom,
+                    onZoomChange = { zoom = it },
+                    scrollState = rootScroll,
+                )
+
+                DockRoute.Search -> SearchCommandsScreen(
+                    activeApp = activeApp,
+                    query = searchQuery,
+                    onExecute = { cmd ->
+                        route = DockRoute.Root
+                        showMsg("Executed $cmd")
+                    },
+                )
+
+                DockRoute.Inspector -> InspectorSubScreen(
+                    activeApp = activeApp,
+                    onSelectAction = { label -> showMsg("Applied $label") },
+                )
+
+                DockRoute.Settings -> SettingsSubScreen(
+                    activeApp = activeApp,
+                    onSelectApp = {
+                        onSelectApp(it)
+                        route = DockRoute.Root
+                        rootTab = 0
+                    },
+                )
+            }
+        }
+
+        // Top 34dp Gradient Feather (No Solid Top Header Bar)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(88.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(canvasBg.copy(alpha = 0.96f), Color.Transparent),
+                    ),
+                ),
+        )
+
+        // Floating Pill Top Chrome (hidden on Inspector/Settings where heading lives in capCenter)
+        AnimatedVisibility(
+            visible = route == DockRoute.Root || route == DockRoute.Search,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FloatingPillCircle(onClick = { showMsg("Saved ${activeApp.docTitle}") }) {
+                    Icon(Icons.Rounded.Check, contentDescription = "Save", tint = MaterialTheme.colorScheme.primary)
+                }
+
+                // Center floating context pill
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .height(44.dp)
+                        .widthIn(max = 186.dp)
+                        .clickable { route = DockRoute.Inspector },
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
-                            text = activeApp.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "${activeApp.subtitle} · ${NativeBridge.safeEngineVersion()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = activeApp.docTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Row {
-                        IconButton(onClick = { sheetOpen = true }) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search commands")
+                }
+
+                // Right joined 2-icon capsule: [ Action | ⋮ ]
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.height(44.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable { route = DockRoute.Inspector },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = activeApp.actionIcon,
+                                contentDescription = "Inspector",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    menuOpen = !menuOpen
+                                    subMenuOpen = false
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More options",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Contextual Floating Formatting Pill above the 3-Capsule Dock (when Tab 1 is active on Root)
+        AnimatedVisibility(
+            visible = route == DockRoute.Root && rootTab == 1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 74.dp, start = 20.dp, end = 20.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                shadowElevation = 8.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.height(40.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    when (activeApp) {
+                        SuiteApp.LibWord -> {
+                            FmtPillChip("B", docsBold) { docsBold = !docsBold }
+                            FmtPillChip("I", docsItalic) { docsItalic = !docsItalic }
+                            FmtPillChip("Left", !docsCenter) { docsCenter = false }
+                            FmtPillChip("Center", docsCenter) { docsCenter = true }
+                            FmtPillChip("More A̲", false) { route = DockRoute.Inspector }
+                        }
+                        SuiteApp.LibGrid -> {
+                            FmtPillChip("$", false) { showMsg("Formatted $gridCell as Currency") }
+                            FmtPillChip("%", false) { showMsg("Formatted $gridCell as Percent") }
+                            FmtPillChip("=SUM", false) { showMsg("Inserted =SUM()") }
+                            FmtPillChip("Cell A̲", false) { route = DockRoute.Inspector }
+                        }
+                        SuiteApp.LibPDF -> {
+                            FmtPillChip("Highlight", pdfHighlight) { pdfHighlight = !pdfHighlight }
+                            FmtPillChip("Note", false) { showMsg("Added Sticky Note") }
+                            FmtPillChip("Ink", false) { showMsg("Freehand Ink active") }
+                            FmtPillChip("Redact", false) { showMsg("Redaction active") }
+                        }
+                        SuiteApp.LibFig -> {
+                            listOf("Move", "Frame", "Pen", "Text").forEach { tool ->
+                                FmtPillChip(tool, figTool == tool) { figTool = tool }
                             }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                CraftSuiteApp.entries.forEach { app ->
-                                    DropdownMenuItem(
-                                        text = { Text("Switch to ${app.label}") },
-                                        onClick = {
-                                            activeApp = app
-                                            activeTab = 0
-                                            menuOpen = false
-                                        },
-                                    )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 84dp Bottom Gradient Feather
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(84.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, canvasBg.copy(alpha = 0.96f)),
+                    ),
+                ),
+        )
+
+        // LOCKED PERSISTENT ZERO-SUM 3-CAPSULE MORPHING BOTTOM BAR (324dp rail, 52dp height)
+        MorphingZeroSumDock(
+            route = route,
+            activeApp = activeApp,
+            rootTab = rootTab,
+            isScrolled = isRootScrolled,
+            backProgress = backProgress,
+            searchQuery = searchQuery,
+            onSearchChange = { searchQuery = it },
+            onSelectTab = { rootTab = it },
+            onLeftClick = {
+                route = DockRoute.Root
+                searchQuery = ""
+            },
+            onRightClick = {
+                when (route) {
+                    DockRoute.Root -> route = DockRoute.Search
+                    DockRoute.Search -> searchQuery = ""
+                    DockRoute.Inspector -> {
+                        menuOpen = !menuOpen
+                        subMenuOpen = false
+                    }
+                    DockRoute.Settings -> Unit
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 10.dp),
+        )
+
+        // Floating Context Menu + Layered Card-Elevation Submenu
+        if (menuOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable {
+                        menuOpen = false
+                        subMenuOpen = false
+                    },
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 58.dp, end = 14.dp)
+                    .width(224.dp),
+            ) {
+                // Parent floating card (stays mounted & dimmed at 0.42f when submenu elevates)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (subMenuOpen) 0.42f else 1f),
+                ) {
+                    Column(modifier = Modifier.padding(6.dp)) {
+                        Text(
+                            text = "${activeApp.label} · ${NativeBridge.safeEngineVersion()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                        MenuActionRow("Switch Suite App", trailing = Icons.Rounded.ChevronRight) {
+                            subMenuOpen = true
+                        }
+                        MenuActionRow("Export Strict PDF") {
+                            menuOpen = false
+                            showMsg("Exported PDF")
+                        }
+                        MenuActionRow("Settings", trailing = Icons.Rounded.Settings) {
+                            menuOpen = false
+                            subMenuOpen = false
+                            route = DockRoute.Settings
+                        }
+                    }
+                }
+
+                // Secondary Elevated Submenu Card directly over parent row
+                if (subMenuOpen) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 20.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .padding(top = 28.dp)
+                            .fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(6.dp)) {
+                            MenuActionRow("Switch Suite App", trailing = Icons.Rounded.ExpandMore, bold = true) {
+                                subMenuOpen = false
+                            }
+                            SuiteApp.entries.forEach { app ->
+                                MenuActionRow(
+                                    label = app.label,
+                                    bold = app == activeApp,
+                                ) {
+                                    onSelectApp(app)
+                                    rootTab = 0
+                                    route = DockRoute.Root
+                                    menuOpen = false
+                                    subMenuOpen = false
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
 
-                // Interactive Pinch-to-Zoom Document / Artboard Viewport
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, _, zoomChange, _ ->
-                                zoom = (zoom * zoomChange).coerceIn(0.6f, 3.0f)
-                            }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        tonalElevation = 2.dp,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer(
-                                scaleX = zoom * (1f - backProgress * 0.08f),
-                                scaleY = zoom * (1f - backProgress * 0.08f),
-                            ),
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Text(
-                                text = activeApp.label,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "Native Jetpack Compose + Material 3 Expressive surface powered by libcraft-core (${NativeBridge.safeEngineVersion()}). Pinch to zoom or tap Inspector below for all engine commands.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 56.dp),
+        )
+    }
+}
+
+@Composable
+private fun FloatingPillCircle(onClick: () -> Unit, content: @Composable () -> Unit) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .size(44.dp)
+            .clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) { content() }
+    }
+}
+
+@Composable
+private fun FmtPillChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(CircleShape)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun MenuActionRow(
+    label: String,
+    trailing: ImageVector? = null,
+    bold: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium,
+        )
+        if (trailing != null) {
+            Icon(trailing, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun MorphingZeroSumDock(
+    route: DockRoute,
+    activeApp: SuiteApp,
+    rootTab: Int,
+    isScrolled: Boolean,
+    backProgress: Float,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    onSelectTab: (Int) -> Unit,
+    onLeftClick: () -> Unit,
+    onRightClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val target = if (route != DockRoute.Root && backProgress > 0f) {
+        lerpDockSpec(dockSpecFor(route), dockSpecFor(DockRoute.Root), backProgress)
+    } else {
+        dockSpecFor(route)
+    }
+    val dockSpring = spring<Float>(dampingRatio = 0.95f, stiffness = 920f)
+    val leftW by animateFloatAsState(target.leftW, if (backProgress > 0f) spring(stiffness = 10000f) else dockSpring, label = "lw")
+    val leftGap by animateFloatAsState(target.leftGap, if (backProgress > 0f) spring(stiffness = 10000f) else dockSpring, label = "lg")
+    val centerW by animateFloatAsState(target.centerW, if (backProgress > 0f) spring(stiffness = 10000f) else dockSpring, label = "cw")
+    val rightGap by animateFloatAsState(target.rightGap, if (backProgress > 0f) spring(stiffness = 10000f) else dockSpring, label = "rg")
+    val rightW by animateFloatAsState(target.rightW, if (backProgress > 0f) spring(stiffness = 10000f) else dockSpring, label = "rw")
+    val morphM by animateFloatAsState(target.leftIconMorph, if (backProgress > 0f) spring(stiffness = 10000f) else dockSpring, label = "lm")
+
+    // Safari-style 0.84x scroll shrink keeping full labels
+    val scrollScale by animateFloatAsState(if (isScrolled) 0.84f else 1f, dockSpring, label = "sc")
+    val scrollY by animateDpAsState(if (isScrolled) 4.dp else 0.dp, spring(dampingRatio = 0.95f, stiffness = 920f), label = "sy")
+
+    val opTabs by animateFloatAsState(if (route == DockRoute.Root) 1f else 0f, dockSpring, label = "opT")
+    val opSearch by animateFloatAsState(if (route == DockRoute.Search) 1f else 0f, dockSpring, label = "opS")
+    val opTitle by animateFloatAsState(if (route == DockRoute.Inspector || route == DockRoute.Settings) 1f else 0f, dockSpring, label = "opH")
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val fitScale = min(1f, (maxWidth.value - 22f) / 324f)
+        val combinedScale = fitScale * scrollScale
+
+        Row(
+            modifier = Modifier
+                .width(324.dp)
+                .height(52.dp)
+                .graphicsLayer {
+                    scaleX = combinedScale
+                    scaleY = combinedScale
+                    translationY = scrollY.toPx()
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // capLeft (Back arrow <-> Close X morph)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                shadowElevation = if (leftW >= 4f) 10.dp else 0.dp,
+                border = if (leftW >= 4f) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                modifier = Modifier
+                    .width(leftW.coerceAtLeast(0f).dp)
+                    .height(52.dp)
+                    .alpha(min(1f, leftW / 22f))
+                    .clickable(enabled = leftW > 20f, onClick = onLeftClick),
+            ) {
+                val ink = MaterialTheme.colorScheme.onSurface
+                Box(contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.size(24.dp)) {
+                        val s = size.width / 24f
+                        val sw = 2.2.dp.toPx()
+                        drawLine(
+                            color = ink,
+                            start = Offset(lerpF(19f, 18f, morphM) * s, lerpF(12f, 6f, morphM) * s),
+                            end = Offset(lerpF(5f, 6f, morphM) * s, lerpF(12f, 18f, morphM) * s),
+                            strokeWidth = sw,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = ink,
+                            start = Offset(lerpF(12f, 6f, morphM) * s, lerpF(5f, 6f, morphM) * s),
+                            end = Offset(lerpF(5f, 18f, morphM) * s, lerpF(12f, 18f, morphM) * s),
+                            strokeWidth = sw,
+                            cap = StrokeCap.Round,
+                        )
+                        val a3 = (1f - morphM * 2.4f).coerceAtLeast(0f)
+                        if (a3 > 0.01f) {
+                            drawLine(
+                                color = ink.copy(alpha = a3),
+                                start = Offset(12f * s, 19f * s),
+                                end = Offset(5f * s, 12f * s),
+                                strokeWidth = sw,
+                                cap = StrokeCap.Round,
                             )
                         }
                     }
                 }
             }
 
-            // Persistent Floating Root-Level Morphing Bottom Dock
-            val dockScale by animateFloatAsState(
-                targetValue = 1f - (backProgress * 0.12f),
-                animationSpec = spring(dampingRatio = 0.76f, stiffness = 420f),
-                label = "dockScale",
-            )
+            Spacer(Modifier.width(leftGap.coerceAtLeast(0f).dp))
 
+            // capCenter (cross-fades Tabs / Search / Bottom-Docked Panel Heading)
             Surface(
-                shape = RoundedCornerShape(28.dp),
-                tonalElevation = 6.dp,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
                 shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .fillMaxWidth()
-                    .graphicsLayer(scaleX = dockScale, scaleY = dockScale),
+                    .width(centerW.coerceAtLeast(0f).dp)
+                    .height(52.dp),
             ) {
-                AnimatedVisibility(visible = !sheetOpen) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        activeApp.tabs.forEachIndexed { idx, label ->
-                            val selected = activeTab == idx
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surface
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (opTabs > 0.02f) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(opTabs)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(activeApp.tabs.first, activeApp.tabs.second).forEachIndexed { idx, title ->
+                                val active = rootTab == idx
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                        .clickable { onSelectTab(idx) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
                                     )
-                                    .clickable {
-                                        activeTab = idx
-                                        if (idx == 3) sheetOpen = true
-                                    }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
+                                }
                             }
                         }
                     }
-                }
-                AnimatedVisibility(visible = sheetOpen) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        IconButton(onClick = {
-                            sheetOpen = false
-                            activeTab = 0
-                        }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                        }
+
+                    if (opSearch > 0.02f) {
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp,
+                            ),
+                            decorationBox = { inner ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .alpha(opSearch)
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            "Search commands…",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 14.sp,
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                        )
+                    }
+
+                    if (opTitle > 0.02f) {
                         Text(
-                            text = "${activeApp.label} Commands",
+                            text = if (route == DockRoute.Settings) "Settings" else activeApp.inspectorTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                        )
-                        FilterChip(
-                            selected = true,
-                            onClick = {
-                                sheetOpen = false
-                                activeTab = 0
-                            },
-                            label = { Text("Done") },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .alpha(opTitle)
+                                .padding(horizontal = 14.dp),
                         )
                     }
                 }
             }
 
-            // Swipe-up ModalBottomSheet for Inspector & Full Command Search
-            if (sheetOpen) {
-                ModalBottomSheet(
-                    onDismissRequest = {
-                        sheetOpen = false
-                        activeTab = 0
-                    },
+            Spacer(Modifier.width(rightGap.coerceAtLeast(0f).dp))
+
+            // capRight (Search / Clear / More)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                shadowElevation = if (rightW >= 4f) 10.dp else 0.dp,
+                border = if (rightW >= 4f) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                modifier = Modifier
+                    .width(rightW.coerceAtLeast(0f).dp)
+                    .height(52.dp)
+                    .alpha(min(1f, rightW / 22f))
+                    .clickable(enabled = rightW > 20f, onClick = onRightClick),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    val icon = when (route) {
+                        DockRoute.Root -> Icons.Rounded.Search
+                        DockRoute.Search -> Icons.Rounded.Close
+                        DockRoute.Inspector -> Icons.Rounded.MoreVert
+                        DockRoute.Settings -> Icons.Rounded.MoreVert
+                    }
+                    Icon(icon, contentDescription = "Right dock action")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RootWorkspaceContent(
+    activeApp: SuiteApp,
+    docsBold: Boolean,
+    docsItalic: Boolean,
+    docsCenter: Boolean,
+    gridCell: String,
+    onSelectCell: (String) -> Unit,
+    pdfHighlight: Boolean,
+    figTool: String,
+    figSel: Int,
+    onSelectFigNode: (Int) -> Unit,
+    zoom: Float,
+    onZoomChange: (Float) -> Unit,
+    scrollState: androidx.compose.foundation.ScrollState,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .pointerInput(Unit) {
+                detectTransformGestures { _, _, z, _ ->
+                    onZoomChange((zoom * z).coerceIn(0.75f, 2.5f))
+                }
+            }
+            .statusBarsPadding()
+            .padding(top = 64.dp, start = 14.dp, end = 14.dp, bottom = 140.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        when (activeApp) {
+            SuiteApp.LibWord -> {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = { Text("Search ${activeApp.label} commands…") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(999.dp),
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Text(
+                            text = "The Open Studio Handbook",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = if (docsCenter) TextAlign.Center else TextAlign.Start,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Google Docs ergonomics · Floating Pill Chrome · 324dp Morphing Dock",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Spacer(Modifier.height(12.dp))
-                        val filtered = commands.filter {
-                            query.isBlank() ||
-                                it.title.contains(query, ignoreCase = true) ||
-                                it.id.contains(query, ignoreCase = true)
-                        }
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(filtered, key = { it.id }) { cmd ->
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            sheetOpen = false
-                                            activeTab = 0
-                                            scope.launch { snackbar.showSnackbar("Ran ${cmd.id}") }
-                                        },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
+                        Text(
+                            text = "Every Thursday evening the old print shop on Alder Street fills with people who make things. Tap Format on the bottom dock to toggle live bold, italic, and alignment controls powered by libcraft-core.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (docsBold) FontWeight.Bold else FontWeight.Normal,
+                            fontStyle = if (docsItalic) FontStyle.Italic else FontStyle.Normal,
+                            textAlign = if (docsCenter) TextAlign.Center else TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(140.dp))
+                        Text(
+                            text = "Page 2 · Scroll to test 0.84× Safari-style dock compaction.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            SuiteApp.LibGrid -> {
+                val rows = listOf(
+                    listOf("Category", "Owner", "Budget"),
+                    listOf("Cloud CI", "Infra", "$1,200"),
+                    listOf("Design", "Studio", "$2,400"),
+                    listOf("Total", "All", "$3,600"),
+                )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(gridCell, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = if (gridCell == "C4") "=SUM(C2:C3)" else "Tap any cell below",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        rows.forEachIndexed { rIdx, cols ->
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                cols.forEachIndexed { cIdx, text ->
+                                    val ref = "${'A' + cIdx}${rIdx + 1}"
+                                    val sel = ref == gridCell
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                            .border(if (sel) 2.dp else 0.5.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+                                            .clickable { onSelectCell(ref) }
+                                            .padding(10.dp),
                                     ) {
-                                        Column {
-                                            Text(cmd.title, fontWeight = FontWeight.SemiBold)
-                                            Text(
-                                                cmd.category,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
                                         Text(
-                                            cmd.id,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            text = text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (rIdx == 0 || rIdx == 3 || sel) FontWeight.Bold else FontWeight.Normal,
                                         )
                                     }
                                 }
                             }
                         }
-                        Spacer(Modifier.height(24.dp))
+                    }
+                }
+            }
+
+            SuiteApp.LibPDF -> {
+                listOf(1, 2).forEach { pageNum ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            Text(
+                                text = if (pageNum == 1) "LibCraft Architecture Spec" else "Page 2 — OCR & Redaction",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1F1F1F),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (pageNum == 1) "Google Drive PDF simplicity paired with floating pill chrome and hayro page rendering." else "Switch to Annotate on the bottom dock to toggle highlights, sticky notes, and redaction.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFF3C4043),
+                                modifier = Modifier
+                                    .background(if (pageNum == 1 && pdfHighlight) Color(0x66FBBC04) else Color.Transparent, RoundedCornerShape(4.dp))
+                                    .padding(2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            SuiteApp.LibFig -> {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Home Screen · 390×620 · Tool: $figTool",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        listOf("Top App Bar", "Hero Feature Card", "Primary Pill CTA").forEachIndexed { idx, name ->
+                            val sel = figSel == idx
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                border = if (sel) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectFigNode(idx) },
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(name, fontWeight = FontWeight.SemiBold)
+                                    Text("Auto Layout · 12dp", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchCommandsScreen(
+    activeApp: SuiteApp,
+    query: String,
+    onExecute: (String) -> Unit,
+) {
+    val all = remember(activeApp) {
+        listOf(
+            "file.save" to "Save Document",
+            "file.exportPdf" to "Export Strict PDF",
+            "format.bold" to "Toggle Bold",
+            "insert.table" to "Insert Table / Grid",
+            "tools.ocr" to "Run OCR",
+            "formula.sum" to "Insert =SUM()",
+            "layout.auto" to "Add Auto Layout",
+        )
+    }
+    val filtered = all.filter { query.isBlank() || it.first.contains(query, true) || it.second.contains(query, true) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(top = 64.dp, start = 14.dp, end = 14.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "${activeApp.label} Command Search",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        filtered.forEach { (id, title) ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onExecute(id) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, fontWeight = FontWeight.Medium)
+                    Text(id, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InspectorSubScreen(
+    activeApp: SuiteApp,
+    onSelectAction: (String) -> Unit,
+) {
+    val items = listOf(
+        "Typography & Style" to "Roboto / Adwaita Sans · 14sp",
+        "Paragraph & Spacing" to "1.4× · Left Aligned",
+        "Insert Object / Table" to "Native Engine Command",
+        "Export & Share" to "Strict PDF / OOXML / PNG",
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(top = 20.dp, start = 14.dp, end = 14.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "${activeApp.label} Options",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        items.forEach { (title, sub) ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectAction(title) },
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
+                    Text(title, fontWeight = FontWeight.SemiBold)
+                    Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSubScreen(
+    activeApp: SuiteApp,
+    onSelectApp: (SuiteApp) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(top = 20.dp, start = 14.dp, end = 14.dp, bottom = 100.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "Switch LibCraft App",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        SuiteApp.entries.forEach { app ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (app == activeApp) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectApp(app) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(app.label, fontWeight = FontWeight.SemiBold)
+                        Text(app.docTitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (app == activeApp) {
+                        Icon(Icons.Rounded.Check, contentDescription = "Active")
                     }
                 }
             }

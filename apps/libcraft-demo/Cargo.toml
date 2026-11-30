@@ -6,4 +6,5 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+libcraft-core = { path = "../../crates/libcraft-core" }
 libcraft-gtk = { path = "../../crates/libcraft-gtk" }
