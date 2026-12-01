@@ -273,26 +273,39 @@ impl WordDocument {
         out
     }
 
-    /// Converts document to markdown-flavored plain text (`# `, `## `, `### `, `- ` prefixes)
-    /// for quick plain-text editing on mobile.
+    /// Converts document to markdown-flavored rich text (`# `, `## `, `### `, `- `, `**bold**`, `*italic*`, `__underline__`)
+    /// so inline styles round-trip cleanly between mobile Compose and OOXML `.docx`.
     pub fn to_marked_text(&self) -> String {
         let mut lines = Vec::with_capacity(self.paragraphs.len());
         for p in &self.paragraphs {
-            let text = p.plain_text();
+            let mut body = String::new();
+            for r in &p.runs {
+                let mut t = r.text.clone();
+                if r.underline {
+                    t = format!("__{t}__");
+                }
+                if r.italic {
+                    t = format!("*{t}*");
+                }
+                if r.bold {
+                    t = format!("**{t}**");
+                }
+                body.push_str(&t);
+            }
             let line = match p.style {
-                ParagraphStyle::Title => format!("# {text}"),
-                ParagraphStyle::Heading1 => format!("## {text}"),
-                ParagraphStyle::Heading2 => format!("### {text}"),
-                ParagraphStyle::Heading3 => format!("#### {text}"),
-                ParagraphStyle::ListBullet => format!("- {text}"),
-                ParagraphStyle::Normal => text,
+                ParagraphStyle::Title => format!("# {body}"),
+                ParagraphStyle::Heading1 => format!("## {body}"),
+                ParagraphStyle::Heading2 => format!("### {body}"),
+                ParagraphStyle::Heading3 => format!("#### {body}"),
+                ParagraphStyle::ListBullet => format!("- {body}"),
+                ParagraphStyle::Normal => body,
             };
             lines.push(line);
         }
         lines.join("\n")
     }
 
-    /// Reconstructs a `WordDocument` from markdown-flavored plain text.
+    /// Reconstructs a `WordDocument` with inline bold/italic/underline runs from marked text.
     pub fn from_marked_text(title: impl Into<String>, text: &str) -> Self {
         let mut paragraphs = Vec::new();
         for raw in text.lines() {
@@ -309,7 +322,10 @@ impl WordDocument {
             } else {
                 (ParagraphStyle::Normal, raw)
             };
-            paragraphs.push(WordParagraph::plain(style, body));
+            paragraphs.push(WordParagraph {
+                style,
+                runs: parse_inline_runs(body),
+            });
         }
         if paragraphs.is_empty() {
             paragraphs.push(WordParagraph::plain(ParagraphStyle::Normal, ""));
@@ -369,6 +385,52 @@ impl WordDocument {
         );
         out
     }
+}
+
+
+fn parse_inline_runs(input: &str) -> Vec<WordRun> {
+    let mut runs: Vec<WordRun> = Vec::new();
+    let mut cur = String::new();
+    let mut bold = false;
+    let mut italic = false;
+    let mut underline = false;
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+
+    let flush = |runs: &mut Vec<WordRun>, cur: &mut String, b: bool, it: bool, u: bool| {
+        if !cur.is_empty() {
+            runs.push(WordRun {
+                text: std::mem::take(cur),
+                bold: b,
+                italic: it,
+                underline: u,
+            });
+        }
+    };
+
+    while i < chars.len() {
+        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            flush(&mut runs, &mut cur, bold, italic, underline);
+            bold = !bold;
+            i += 2;
+        } else if i + 1 < chars.len() && chars[i] == '_' && chars[i + 1] == '_' {
+            flush(&mut runs, &mut cur, bold, italic, underline);
+            underline = !underline;
+            i += 2;
+        } else if chars[i] == '*' {
+            flush(&mut runs, &mut cur, bold, italic, underline);
+            italic = !italic;
+            i += 1;
+        } else {
+            cur.push(chars[i]);
+            i += 1;
+        }
+    }
+    flush(&mut runs, &mut cur, bold, italic, underline);
+    if runs.is_empty() {
+        runs.push(WordRun::plain(""));
+    }
+    runs
 }
 
 fn local_name(name: &[u8]) -> &[u8] {
@@ -617,5 +679,13 @@ mod tests {
         assert_eq!(doc.headings().len(), 2);
         assert_eq!(doc.paragraphs[3].style, ParagraphStyle::ListBullet);
         assert_eq!(doc.to_marked_text(), src);
+
+        let rich = "Normal **bold** and *italic* and __under__";
+        let rdoc = WordDocument::from_marked_text("Rich.docx", rich);
+        let bytes = rdoc.to_docx_bytes().expect("docx bytes");
+        let reparsed = WordDocument::open_bytes(&bytes, "Rich.docx").expect("reparse");
+        assert!(reparsed.paragraphs[0].runs.iter().any(|r| r.bold && r.text == "bold"));
+        assert!(reparsed.paragraphs[0].runs.iter().any(|r| r.italic && r.text == "italic"));
+        assert!(reparsed.paragraphs[0].runs.iter().any(|r| r.underline && r.text == "under"));
     }
 }

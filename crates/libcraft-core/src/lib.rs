@@ -1,5 +1,7 @@
 //! Shared pure-Rust engine adapter & command dispatcher for both Fedora (GTK4) and Android (Compose).
 
+pub mod fig;
+pub mod grid;
 pub mod pdf;
 pub mod word;
 
@@ -23,32 +25,27 @@ pub fn commands_for(app: CraftAppKind) -> Vec<SuiteCommand> {
         CraftAppKind::LibWord => vec![
             SuiteCommand { id: "file.open", title: "Open .docx Document…", category: "File" },
             SuiteCommand { id: "file.save", title: "Save .docx Document…", category: "File" },
-            SuiteCommand { id: "edit.undo", title: "Undo", category: "Edit" },
-            SuiteCommand { id: "edit.redo", title: "Redo", category: "Edit" },
-            SuiteCommand { id: "format.bold", title: "Toggle Bold", category: "Format" },
-            SuiteCommand { id: "format.italic", title: "Toggle Italic", category: "Format" },
-            SuiteCommand { id: "format.underline", title: "Toggle Underline", category: "Format" },
+            SuiteCommand { id: "format.bold", title: "Toggle Bold (**)", category: "Format" },
+            SuiteCommand { id: "format.italic", title: "Toggle Italic (*)", category: "Format" },
+            SuiteCommand { id: "format.underline", title: "Toggle Underline (__)", category: "Format" },
         ],
         CraftAppKind::LibPDF => vec![
             SuiteCommand { id: "file.open", title: "Open PDF…", category: "File" },
             SuiteCommand { id: "annot.highlight", title: "Highlight Selection", category: "Annotate" },
             SuiteCommand { id: "annot.note", title: "Add Sticky Note", category: "Annotate" },
             SuiteCommand { id: "tools.ocr", title: "Run OCR", category: "Workflows" },
-            SuiteCommand { id: "tools.combine", title: "Combine PDFs…", category: "Workflows" },
-            SuiteCommand { id: "tools.redact", title: "Redact Selection", category: "Security" },
         ],
         CraftAppKind::LibGrid => vec![
+            SuiteCommand { id: "file.open", title: "Open .xlsx / .csv…", category: "File" },
+            SuiteCommand { id: "file.save", title: "Save .xlsx…", category: "File" },
             SuiteCommand { id: "formula.sum", title: "Insert =SUM()", category: "Formulas" },
-            SuiteCommand { id: "format.currency", title: "Format as Currency", category: "Number" },
-            SuiteCommand { id: "data.sortAsc", title: "Sort A -> Z", category: "Data" },
-            SuiteCommand { id: "pivot.open", title: "Pivot Table Fields", category: "Analyze" },
+            SuiteCommand { id: "formula.avg", title: "Insert =AVERAGE()", category: "Formulas" },
         ],
         CraftAppKind::LibFig => vec![
+            SuiteCommand { id: "file.open", title: "Open .figcraft…", category: "File" },
             SuiteCommand { id: "tool.frame", title: "Frame Tool (F)", category: "Tools" },
             SuiteCommand { id: "tool.pen", title: "Pen Vector Tool (P)", category: "Tools" },
             SuiteCommand { id: "layout.auto", title: "Add Auto Layout", category: "Design" },
-            SuiteCommand { id: "vars.panel", title: "Design Variables", category: "Tokens" },
-            SuiteCommand { id: "present.play", title: "Play Prototype", category: "Prototype" },
         ],
     }
 }
@@ -75,6 +72,8 @@ mod android_jni {
     use jni::objects::{JByteArray, JClass, JString};
     use jni::sys::{jbyteArray, jfloat, jint, jstring};
 
+    use crate::fig::FigScene;
+    use crate::grid::GridDocument;
     use crate::pdf::PdfDocument;
     use crate::word::WordDocument;
 
@@ -84,10 +83,16 @@ mod android_jni {
         _class: JClass<'local>,
     ) -> jstring {
         let out = env
-            .new_string(concat!("libcraft-core ", env!("CARGO_PKG_VERSION"), " (hayro + OOXML)"))
+            .new_string(concat!(
+                "libcraft-core ",
+                env!("CARGO_PKG_VERSION"),
+                " (hayro + OOXML + Calc + tiny-skia)"
+            ))
             .expect("valid JNI string");
         out.into_raw()
     }
+
+    // --- LibPDF (hayro) ---
 
     #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_pdfPageCount<'local>(
@@ -104,7 +109,6 @@ mod android_jni {
         }
     }
 
-    /// Returns `[width: u32 BE][height: u32 BE][RGBA8 pixels...]` or empty byte array on error.
     #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_renderPdfPage<'local>(
         env: JNIEnv<'local>,
@@ -139,7 +143,8 @@ mod android_jni {
             .unwrap_or_else(|_| empty())
     }
 
-    /// Parses a `.docx` byte array and returns markdown-marked text for editing, or empty string on error.
+    // --- LibWord (OOXML .docx) ---
+
     #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_wordParseDocx<'local>(
         mut env: JNIEnv<'local>,
@@ -168,7 +173,6 @@ mod android_jni {
             .unwrap_or_else(|_| empty(&env))
     }
 
-    /// Serializes markdown-marked text into a valid `.docx` OOXML ZIP byte array.
     #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_wordBuildDocx<'local>(
         mut env: JNIEnv<'local>,
@@ -199,7 +203,6 @@ mod android_jni {
         }
     }
 
-    /// Returns JSON stats `{"words":..,"chars":..,"paragraphs":..,"headings":..}` for live text.
     #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_wordStatsJson<'local>(
         mut env: JNIEnv<'local>,
@@ -215,5 +218,185 @@ mod android_jni {
         env.new_string(json)
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
+    }
+
+    // --- LibGrid (.xlsx / .csv + Formula Calc) ---
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_gridSampleJson<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+    ) -> jstring {
+        let eval = GridDocument::sample().evaluate();
+        let json = serde_json::to_string(&eval).unwrap_or_else(|_| "{}".into());
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_gridEvalJson<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        raw_grid_json: JString<'local>,
+    ) -> jstring {
+        let raw: String = env.get_string(&raw_grid_json).map(|s| s.into()).unwrap_or_default();
+        let doc: GridDocument = serde_json::from_str(&raw).unwrap_or_else(|_| GridDocument::sample());
+        let eval = doc.evaluate();
+        let json = serde_json::to_string(&eval).unwrap_or_else(|_| "{}".into());
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_gridOpenXlsx<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        xlsx_bytes: JByteArray<'local>,
+        title: JString<'local>,
+    ) -> jstring {
+        let empty = |env: &JNIEnv<'local>| {
+            env.new_string("")
+                .map(|s| s.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        };
+        let Ok(bytes) = env.convert_byte_array(xlsx_bytes) else {
+            return empty(&env);
+        };
+        let title_str: String = env
+            .get_string(&title)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "Workbook.xlsx".into());
+        let Ok(doc) = GridDocument::open_xlsx_bytes(&bytes, title_str) else {
+            return empty(&env);
+        };
+        let json = serde_json::to_string(&doc.evaluate()).unwrap_or_default();
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or_else(|_| empty(&env))
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_gridOpenCsv<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        csv_text: JString<'local>,
+        title: JString<'local>,
+    ) -> jstring {
+        let csv: String = env.get_string(&csv_text).map(|s| s.into()).unwrap_or_default();
+        let title_str: String = env
+            .get_string(&title)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "Sheet.csv".into());
+        let doc = GridDocument::from_csv(title_str, &csv);
+        let json = serde_json::to_string(&doc.evaluate()).unwrap_or_default();
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_gridBuildXlsx<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        raw_grid_json: JString<'local>,
+    ) -> jbyteArray {
+        let empty = |env: &JNIEnv<'local>| {
+            env.byte_array_from_slice(&[])
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        };
+        let raw: String = match env.get_string(&raw_grid_json) {
+            Ok(s) => s.into(),
+            Err(_) => return empty(&env),
+        };
+        let doc: GridDocument = match serde_json::from_str(&raw) {
+            Ok(d) => d,
+            Err(_) => return empty(&env),
+        };
+        match doc.to_xlsx_bytes() {
+            Ok(bytes) => env
+                .byte_array_from_slice(&bytes)
+                .map(|a| a.into_raw())
+                .unwrap_or_else(|_| empty(&env)),
+            Err(_) => empty(&env),
+        }
+    }
+
+    // --- LibFig (.figcraft + tiny-skia) ---
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_figSampleJson<'local>(
+        env: JNIEnv<'local>,
+        _class: JClass<'local>,
+    ) -> jstring {
+        let json = serde_json::to_string(&FigScene::sample()).unwrap_or_else(|_| "{}".into());
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_figParseArchive<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        fig_bytes: JByteArray<'local>,
+        title: JString<'local>,
+    ) -> jstring {
+        let empty = |env: &JNIEnv<'local>| {
+            env.new_string("")
+                .map(|s| s.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        };
+        let Ok(bytes) = env.convert_byte_array(fig_bytes) else {
+            return empty(&env);
+        };
+        let title_str: String = env
+            .get_string(&title)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "Design.figcraft".into());
+        let Ok(scene) = FigScene::open_bytes(&bytes, title_str) else {
+            return empty(&env);
+        };
+        let json = serde_json::to_string(&scene).unwrap_or_default();
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .unwrap_or_else(|_| empty(&env))
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_figRenderPage<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        fig_json: JString<'local>,
+        selected_idx: jint,
+        scale: jfloat,
+    ) -> jbyteArray {
+        let empty = |env: &JNIEnv<'local>| {
+            env.byte_array_from_slice(&[])
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        };
+        let raw: String = match env.get_string(&fig_json) {
+            Ok(s) => s.into(),
+            Err(_) => return empty(&env),
+        };
+        let scene: FigScene = serde_json::from_str(&raw).unwrap_or_else(|_| FigScene::sample());
+        let sel = if selected_idx >= 0 {
+            Some(selected_idx as usize)
+        } else {
+            None
+        };
+        let Ok(rendered) = scene.render(sel, scale) else {
+            return empty(&env);
+        };
+        let mut packed = Vec::with_capacity(8 + rendered.rgba.len());
+        packed.extend_from_slice(&rendered.width.to_be_bytes());
+        packed.extend_from_slice(&rendered.height.to_be_bytes());
+        packed.extend_from_slice(&rendered.rgba);
+        env.byte_array_from_slice(&packed)
+            .map(|a| a.into_raw())
+            .unwrap_or_else(|_| empty(&env))
     }
 }

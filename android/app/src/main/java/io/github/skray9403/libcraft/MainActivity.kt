@@ -69,6 +69,14 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -249,19 +257,28 @@ fun LibCraftSuiteRoot(
     var docsItalic by remember { mutableStateOf(false) }
     var docsCenter by remember { mutableStateOf(false) }
     var wordTitle by remember { mutableStateOf("Open Studio Handbook.docx") }
-    var wordText by remember {
+    var wordPreview by remember { mutableStateOf(false) }
+    var wordField by remember {
         mutableStateOf(
-            """# The Open Studio Handbook
+            TextFieldValue(
+                """# The Open Studio Handbook
 ## 1. Why share a studio?
-Every Thursday evening the old print shop on Alder Street fills with people who make things. LibWord reads and writes real .docx OOXML files using libcraft-core across Android and Fedora.
+Every Thursday evening the old print shop on Alder Street fills with people who make things. **LibWord** reads and writes real *.docx* OOXML files with __inline rich styles__ via libcraft-core.
 ### What we agree on
 - Leave every workbench cleaner than you found it.
 - Label shared tools, inks, and paper stock clearly.
 ## 2. Membership & Editing
-Tap Open .docx to load any Word file from storage, edit directly on this page, or tap Save .docx to export a standard .docx file."""
+Select any text and tap **B**, *I*, or __U__ in the Format pill, toggle Preview to see live rich typography, or tap Save .docx."""
+            )
         )
     }
-    var gridCell by remember { mutableStateOf("C4") }
+    var gridState by remember { mutableStateOf(NativeBridge.safeGridSample()) }
+    var gridRow by remember { mutableIntStateOf(4) }
+    var gridCol by remember { mutableIntStateOf(2) }
+    val gridCell = "${'A' + gridCol}${gridRow + 1}"
+    var gridFormulaInput by remember {
+        mutableStateOf(gridState.rows.getOrNull(4)?.getOrNull(2) ?: "=SUM(C2:C4)")
+    }
     var pdfHighlight by remember { mutableStateOf(true) }
     var pdfBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pdfPageCount by remember { mutableIntStateOf(0) }
@@ -269,7 +286,9 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
     var pdfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var pdfName by remember { mutableStateOf<String?>(null) }
     var figTool by remember { mutableStateOf("Move") }
-    var figSel by remember { mutableIntStateOf(0) }
+    var figScene by remember { mutableStateOf(NativeBridge.safeFigSample()) }
+    var figSel by remember { mutableIntStateOf(1) }
+    var figBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var zoom by remember { mutableFloatStateOf(1f) }
 
     // 1:1 Predictive Back state hoisted at root
@@ -339,7 +358,7 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
                     }
                     if (parsed != null) {
                         wordTitle = fname
-                        wordText = parsed
+                        wordField = TextFieldValue(parsed)
                         onSelectApp(SuiteApp.LibWord)
                         route = DockRoute.Root
                         showMsg("Opened $fname")
@@ -359,12 +378,105 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
         if (uri != null) {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
-                    val bytes = NativeBridge.safeBuildDocx(wordTitle, wordText) ?: return@withContext false
+                    val bytes = NativeBridge.safeBuildDocx(wordTitle, wordField.text) ?: return@withContext false
                     context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
                 }
                 showMsg(if (ok) "Saved $wordTitle" else "Failed to save .docx")
             }
         }
+    }
+
+    val openGridLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes != null) {
+                    val fname = uri.lastPathSegment?.substringAfterLast('/') ?: "Workbook.xlsx"
+                    val loaded = withContext(Dispatchers.IO) {
+                        if (fname.endsWith(".csv", ignoreCase = true) || !bytes.take(2).equals(listOf(0x50.toByte(), 0x4B.toByte()))) {
+                            NativeBridge.safeGridOpenCsv(bytes.decodeToString(), fname)
+                        } else {
+                            NativeBridge.safeGridOpenXlsx(bytes, fname)
+                        }
+                    }
+                    if (loaded != null) {
+                        gridState = loaded
+                        gridRow = 0
+                        gridCol = 0
+                        gridFormulaInput = loaded.rows.firstOrNull()?.firstOrNull().orEmpty()
+                        onSelectApp(SuiteApp.LibGrid)
+                        route = DockRoute.Root
+                        showMsg("Opened $fname (${loaded.rows.size} rows)")
+                    } else {
+                        showMsg("Could not parse spreadsheet")
+                    }
+                }
+            }
+        }
+    }
+
+    val saveGridLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    val bytes = NativeBridge.safeGridBuildXlsx(gridState.title, gridState.rows) ?: return@withContext false
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+                }
+                showMsg(if (ok) "Saved ${gridState.title}" else "Failed to save .xlsx")
+            }
+        }
+    }
+
+    val openFigLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes != null) {
+                    val fname = uri.lastPathSegment?.substringAfterLast('/') ?: "Design.figcraft"
+                    val parsed = withContext(Dispatchers.IO) {
+                        NativeBridge.safeFigOpenArchive(bytes, fname)
+                    }
+                    if (parsed != null) {
+                        figScene = parsed
+                        figSel = 0
+                        onSelectApp(SuiteApp.LibFig)
+                        route = DockRoute.Root
+                        showMsg("Opened $fname (${parsed.nodes.size} layers)")
+                    } else {
+                        showMsg("Could not parse .figcraft file")
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(figScene.rawJson, figSel) {
+        if (figScene.rawJson.isNotEmpty()) {
+            val bmp = withContext(Dispatchers.IO) {
+                NativeBridge.renderFigBitmap(figScene.rawJson, figSel, 1.8f)
+            }
+            if (bmp != null) figBitmap = bmp
+        }
+    }
+
+    fun applyGridCellValue(r: Int, c: Int, newVal: String) {
+        val updatedRows = gridState.rows.mapIndexed { ri, row ->
+            if (ri == r) row.mapIndexed { ci, cell -> if (ci == c) newVal else cell } else row
+        }
+        gridState = NativeBridge.safeGridEval(gridState.title, updatedRows)
+        gridFormulaInput = newVal
     }
 
     PredictiveBackHandler(enabled = route != DockRoute.Root) { events ->
@@ -405,23 +517,35 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
                 RootWorkspaceContent(
                     activeApp = activeApp,
                     wordTitle = wordTitle,
-                    wordText = wordText,
-                    onWordTextChange = {},
+                    wordField = wordField,
+                    wordPreview = wordPreview,
+                    onToggleWordPreview = {},
+                    onWordFieldChange = {},
                     onOpenDocx = {},
                     onSaveDocx = {},
                     docsBold = docsBold,
                     docsItalic = docsItalic,
                     docsCenter = docsCenter,
-                    gridCell = gridCell,
-                    onSelectCell = {},
+                    gridState = gridState,
+                    gridRow = gridRow,
+                    gridCol = gridCol,
+                    gridFormulaInput = gridFormulaInput,
+                    onGridFormulaChange = {},
+                    onApplyGridFormula = {},
+                    onSelectGridCell = { _, _ -> },
+                    onOpenGrid = {},
+                    onSaveGrid = {},
                     pdfHighlight = pdfHighlight,
                     pdfBitmap = pdfBitmap,
                     pdfPageIndex = pdfPageIndex,
                     pdfPageCount = pdfPageCount,
                     onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
                     figTool = figTool,
+                    figScene = figScene,
+                    figBitmap = figBitmap,
                     figSel = figSel,
                     onSelectFigNode = {},
+                    onOpenFig = {},
                     zoom = zoom,
                     onZoomChange = {},
                     scrollState = rootScroll,
@@ -456,8 +580,10 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
                 DockRoute.Root -> RootWorkspaceContent(
                     activeApp = activeApp,
                     wordTitle = wordTitle,
-                    wordText = wordText,
-                    onWordTextChange = { wordText = it },
+                    wordField = wordField,
+                    wordPreview = wordPreview,
+                    onToggleWordPreview = { wordPreview = !wordPreview },
+                    onWordFieldChange = { wordField = it },
                     onOpenDocx = {
                         openDocxLauncher.launch(
                             arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -467,16 +593,30 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
                     docsBold = docsBold,
                     docsItalic = docsItalic,
                     docsCenter = docsCenter,
-                    gridCell = gridCell,
-                    onSelectCell = { gridCell = it },
+                    gridState = gridState,
+                    gridRow = gridRow,
+                    gridCol = gridCol,
+                    gridFormulaInput = gridFormulaInput,
+                    onGridFormulaChange = { gridFormulaInput = it },
+                    onApplyGridFormula = { applyGridCellValue(gridRow, gridCol, gridFormulaInput) },
+                    onSelectGridCell = { r, c ->
+                        gridRow = r
+                        gridCol = c
+                        gridFormulaInput = gridState.rows.getOrNull(r)?.getOrNull(c).orEmpty()
+                    },
+                    onOpenGrid = { openGridLauncher.launch(arrayOf("*/*")) },
+                    onSaveGrid = { saveGridLauncher.launch(gridState.title) },
                     pdfHighlight = pdfHighlight,
                     pdfBitmap = pdfBitmap,
                     pdfPageIndex = pdfPageIndex,
                     pdfPageCount = pdfPageCount,
                     onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
                     figTool = figTool,
+                    figScene = figScene,
+                    figBitmap = figBitmap,
                     figSel = figSel,
                     onSelectFigNode = { figSel = it },
+                    onOpenFig = { openFigLauncher.launch(arrayOf("*/*")) },
                     zoom = zoom,
                     onZoomChange = { zoom = it },
                     scrollState = rootScroll,
@@ -636,22 +776,43 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
                 ) {
                     when (activeApp) {
                         SuiteApp.LibWord -> {
-                            FmtPillChip("Open .docx", false) {
-                                openDocxLauncher.launch(
-                                    arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                                )
+                            FmtPillChip(if (wordPreview) "Edit" else "Preview", wordPreview) {
+                                wordPreview = !wordPreview
                             }
-                            FmtPillChip("Save .docx", false) { saveDocxLauncher.launch(wordTitle) }
-                            FmtPillChip("B", docsBold) { docsBold = !docsBold }
-                            FmtPillChip("I", docsItalic) { docsItalic = !docsItalic }
+                            FmtPillChip("B", false) {
+                                wordField = wrapSelection(wordField, "**", "**")
+                                showMsg("Wrapped selection in **bold**")
+                            }
+                            FmtPillChip("I", false) {
+                                wordField = wrapSelection(wordField, "*", "*")
+                                showMsg("Wrapped selection in *italic*")
+                            }
+                            FmtPillChip("U", false) {
+                                wordField = wrapSelection(wordField, "__", "__")
+                                showMsg("Wrapped selection in __underline__")
+                            }
+                            FmtPillChip("H1", false) {
+                                wordField = wrapSelection(wordField, "## ", "")
+                            }
                             FmtPillChip("Center", docsCenter) { docsCenter = !docsCenter }
-                            FmtPillChip("More A̲", false) { route = DockRoute.Inspector }
                         }
                         SuiteApp.LibGrid -> {
-                            FmtPillChip("$", false) { showMsg("Formatted $gridCell as Currency") }
-                            FmtPillChip("%", false) { showMsg("Formatted $gridCell as Percent") }
-                            FmtPillChip("=SUM", false) { showMsg("Inserted =SUM()") }
-                            FmtPillChip("Cell A̲", false) { route = DockRoute.Inspector }
+                            FmtPillChip("Open", false) { openGridLauncher.launch(arrayOf("*/*")) }
+                            FmtPillChip("Save .xlsx", false) { saveGridLauncher.launch(gridState.title) }
+                            FmtPillChip("=SUM", false) {
+                                applyGridCellValue(gridRow, gridCol, "=SUM(C2:C4)")
+                                showMsg("Applied =SUM(C2:C4) to $gridCell")
+                            }
+                            FmtPillChip("=AVG", false) {
+                                applyGridCellValue(gridRow, gridCol, "=AVERAGE(C2:C4)")
+                                showMsg("Applied =AVERAGE(C2:C4) to $gridCell")
+                            }
+                            FmtPillChip("+ Row", false) {
+                                val cols = gridState.rows.firstOrNull()?.size ?: 4
+                                val newRows = gridState.rows + listOf(List(cols) { "" })
+                                gridState = NativeBridge.safeGridEval(gridState.title, newRows)
+                                showMsg("Added row ${newRows.size}")
+                            }
                         }
                         SuiteApp.LibPDF -> {
                             FmtPillChip("Open PDF", false) { openPdfLauncher.launch(arrayOf("application/pdf")) }
@@ -670,6 +831,7 @@ Tap Open .docx to load any Word file from storage, edit directly on this page, o
                             FmtPillChip("Highlight", pdfHighlight) { pdfHighlight = !pdfHighlight }
                         }
                         SuiteApp.LibFig -> {
+                            FmtPillChip("Open .fig", false) { openFigLauncher.launch(arrayOf("*/*")) }
                             listOf("Move", "Frame", "Pen", "Text").forEach { tool ->
                                 FmtPillChip(tool, figTool == tool) { figTool = tool }
                             }
@@ -1099,23 +1261,35 @@ private fun MorphingZeroSumDock(
 private fun RootWorkspaceContent(
     activeApp: SuiteApp,
     wordTitle: String,
-    wordText: String,
-    onWordTextChange: (String) -> Unit,
+    wordField: TextFieldValue,
+    wordPreview: Boolean,
+    onToggleWordPreview: () -> Unit,
+    onWordFieldChange: (TextFieldValue) -> Unit,
     onOpenDocx: () -> Unit,
     onSaveDocx: () -> Unit,
     docsBold: Boolean,
     docsItalic: Boolean,
     docsCenter: Boolean,
-    gridCell: String,
-    onSelectCell: (String) -> Unit,
+    gridState: GridState,
+    gridRow: Int,
+    gridCol: Int,
+    gridFormulaInput: String,
+    onGridFormulaChange: (String) -> Unit,
+    onApplyGridFormula: () -> Unit,
+    onSelectGridCell: (Int, Int) -> Unit,
+    onOpenGrid: () -> Unit,
+    onSaveGrid: () -> Unit,
     pdfHighlight: Boolean,
     pdfBitmap: ImageBitmap?,
     pdfPageIndex: Int,
     pdfPageCount: Int,
     onOpenPdf: () -> Unit,
     figTool: String,
+    figScene: FigSceneState,
+    figBitmap: ImageBitmap?,
     figSel: Int,
     onSelectFigNode: (Int) -> Unit,
+    onOpenFig: () -> Unit,
     zoom: Float,
     onZoomChange: (Float) -> Unit,
     scrollState: androidx.compose.foundation.ScrollState,
@@ -1135,9 +1309,9 @@ private fun RootWorkspaceContent(
     ) {
         when (activeApp) {
             SuiteApp.LibWord -> {
-                val stats = remember(wordText) { NativeBridge.safeWordStats(wordText) }
-                val headings = remember(wordText) {
-                    wordText.lines()
+                val stats = remember(wordField.text) { NativeBridge.safeWordStats(wordField.text) }
+                val headings = remember(wordField.text) {
+                    wordField.text.lines()
                         .filter { it.startsWith("#") }
                         .map { it.trimStart('#', ' ') }
                         .filter { it.isNotEmpty() }
@@ -1168,7 +1342,8 @@ private fun RootWorkspaceContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FmtPillChip(if (wordPreview) "Edit" else "Rich", wordPreview, onToggleWordPreview)
                                 FmtPillChip("Open", false, onOpenDocx)
                                 FmtPillChip("Save", true, onSaveDocx)
                             }
@@ -1198,50 +1373,94 @@ private fun RootWorkspaceContent(
                             }
                         }
                         Spacer(Modifier.height(14.dp))
-                        BasicTextField(
-                            value = wordText,
-                            onValueChange = onWordTextChange,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = (15f * zoom).sp,
-                                lineHeight = (22f * zoom).sp,
-                                fontWeight = if (docsBold) FontWeight.Bold else FontWeight.Normal,
-                                fontStyle = if (docsItalic) FontStyle.Italic else FontStyle.Normal,
+                        if (wordPreview) {
+                            val rich = remember(wordField.text, zoom) {
+                                buildRichWordAnnotatedString(wordField.text, zoom)
+                            }
+                            Text(
+                                text = rich,
                                 textAlign = if (docsCenter) TextAlign.Center else TextAlign.Start,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(420.dp),
-                        )
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            BasicTextField(
+                                value = wordField,
+                                onValueChange = onWordFieldChange,
+                                textStyle = TextStyle(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = (15f * zoom).sp,
+                                    lineHeight = (22f * zoom).sp,
+                                    fontWeight = if (docsBold) FontWeight.Bold else FontWeight.Normal,
+                                    fontStyle = if (docsItalic) FontStyle.Italic else FontStyle.Normal,
+                                    textAlign = if (docsCenter) TextAlign.Center else TextAlign.Start,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(420.dp),
+                            )
+                        }
                     }
                 }
             }
 
             SuiteApp.LibGrid -> {
-                val rows = listOf(
-                    listOf("Category", "Owner", "Budget"),
-                    listOf("Cloud CI", "Infra", "$1,200"),
-                    listOf("Design", "Studio", "$2,400"),
-                    listOf("Total", "All", "$3,600"),
-                )
+                val activeRef = "${'A' + gridCol}${gridRow + 1}"
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(gridCell, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Text(
-                            text = if (gridCell == "C4") "=SUM(C2:C3)" else "Tap any cell below",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${gridState.title} · Calc Engine",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FmtPillChip("Open", false, onOpenGrid)
+                                FmtPillChip("Save", true, onSaveGrid)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = activeRef,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            BasicTextField(
+                                value = gridFormulaInput,
+                                onValueChange = onGridFormulaChange,
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 14.sp,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                            FmtPillChip("Apply", true, onApplyGridFormula)
+                        }
                     }
                 }
                 Surface(
@@ -1250,24 +1469,36 @@ private fun RootWorkspaceContent(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column {
-                        rows.forEachIndexed { rIdx, cols ->
-                            Row(modifier = Modifier.fillMaxWidth()) {
-                                cols.forEachIndexed { cIdx, text ->
-                                    val ref = "${'A' + cIdx}${rIdx + 1}"
-                                    val sel = ref == gridCell
+                    Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        gridState.evaluated.forEachIndexed { rIdx, cols ->
+                            Row {
+                                cols.forEachIndexed { cIdx, evalText ->
+                                    val sel = rIdx == gridRow && cIdx == gridCol
+                                    val isFormula = gridState.rows.getOrNull(rIdx)?.getOrNull(cIdx)?.startsWith("=") == true
                                     Box(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                            .border(if (sel) 2.dp else 0.5.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                                            .clickable { onSelectCell(ref) }
-                                            .padding(10.dp),
+                                            .width(96.dp)
+                                            .background(
+                                                when {
+                                                    sel -> MaterialTheme.colorScheme.primaryContainer
+                                                    rIdx == 0 -> MaterialTheme.colorScheme.surfaceContainer
+                                                    else -> Color.Transparent
+                                                },
+                                            )
+                                            .border(
+                                                if (sel) 2.dp else 0.5.dp,
+                                                if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                            )
+                                            .clickable { onSelectGridCell(rIdx, cIdx) }
+                                            .padding(horizontal = 8.dp, vertical = 10.dp),
                                     ) {
                                         Text(
-                                            text = text,
+                                            text = evalText,
                                             style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = if (rIdx == 0 || rIdx == 3 || sel) FontWeight.Bold else FontWeight.Normal,
+                                            fontWeight = if (rIdx == 0 || isFormula || sel) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isFormula) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -1322,33 +1553,68 @@ private fun RootWorkspaceContent(
             }
 
             SuiteApp.LibFig -> {
+                val activeNode = figScene.nodes.getOrNull(figSel)
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Home Screen · 390×620 · Tool: $figTool",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        listOf("Top App Bar", "Hero Feature Card", "Primary Pill CTA").forEachIndexed { idx, name ->
-                            val sel = figSel == idx
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = figScene.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${figScene.pageName} · tiny-skia · Tool: $figTool",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            FmtPillChip("Open .fig", true, onOpenFig)
+                        }
+                        if (figBitmap != null) {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                border = if (sel) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onSelectFigNode(idx) },
+                                    .graphicsLayer(scaleX = zoom, scaleY = zoom),
                             ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(name, fontWeight = FontWeight.SemiBold)
-                                    Text("Auto Layout · 12dp", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                Image(
+                                    bitmap = figBitmap,
+                                    contentDescription = "LibFig tiny-skia Artboard",
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        if (activeNode != null) {
+                            Text(
+                                text = "${activeNode.name} (${activeNode.kind}) · X:${activeNode.x.toInt()} Y:${activeNode.y.toInt()} · ${activeNode.width.toInt()}×${activeNode.height.toInt()} · R:${activeNode.cornerRadius.toInt()} · ${activeNode.fillHex}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            figScene.nodes.forEachIndexed { idx, node ->
+                                FmtPillChip(node.name, figSel == idx) { onSelectFigNode(idx) }
                             }
                         }
                     }
@@ -1494,6 +1760,72 @@ private fun SettingsSubScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun wrapSelection(tfv: TextFieldValue, prefix: String, suffix: String): TextFieldValue {
+    val start = tfv.selection.min.coerceIn(0, tfv.text.length)
+    val end = tfv.selection.max.coerceIn(0, tfv.text.length)
+    val before = tfv.text.substring(0, start)
+    val selected = tfv.text.substring(start, end)
+    val after = tfv.text.substring(end)
+    val replacement = if (selected.isEmpty()) "${prefix}text${suffix}" else "$prefix$selected$suffix"
+    val newText = before + replacement + after
+    val newCursor = start + replacement.length
+    return TextFieldValue(text = newText, selection = TextRange(newCursor))
+}
+
+private fun buildRichWordAnnotatedString(src: String, zoom: Float): AnnotatedString = buildAnnotatedString {
+    val lines = src.lines()
+    lines.forEachIndexed { idx, raw ->
+        if (idx > 0) append("
+")
+        val (style, body) = when {
+            raw.startsWith("#### ") -> SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = (16f * zoom).sp) to raw.removePrefix("#### ")
+            raw.startsWith("### ") -> SpanStyle(fontWeight = FontWeight.Bold, fontSize = (17f * zoom).sp) to raw.removePrefix("### ")
+            raw.startsWith("## ") -> SpanStyle(fontWeight = FontWeight.Bold, fontSize = (20f * zoom).sp) to raw.removePrefix("## ")
+            raw.startsWith("# ") -> SpanStyle(fontWeight = FontWeight.Bold, fontSize = (24f * zoom).sp) to raw.removePrefix("# ")
+            raw.startsWith("- ") -> SpanStyle(fontSize = (15f * zoom).sp) to "• " + raw.removePrefix("- ")
+            else -> SpanStyle(fontSize = (15f * zoom).sp) to raw
+        }
+        withStyle(style) {
+            var i = 0
+            var bold = false
+            var italic = false
+            var underline = false
+            val buf = StringBuilder()
+            fun flush() {
+                if (buf.isNotEmpty()) {
+                    withStyle(
+                        SpanStyle(
+                            fontWeight = if (bold) FontWeight.Bold else null,
+                            fontStyle = if (italic) FontStyle.Italic else null,
+                            textDecoration = if (underline) TextDecoration.Underline else null,
+                        ),
+                    ) {
+                        append(buf.toString())
+                    }
+                    buf.clear()
+                }
+            }
+            while (i < body.length) {
+                when {
+                    i + 1 < body.length && body[i] == '*' && body[i + 1] == '*' -> {
+                        flush(); bold = !bold; i += 2
+                    }
+                    i + 1 < body.length && body[i] == '_' && body[i + 1] == '_' -> {
+                        flush(); underline = !underline; i += 2
+                    }
+                    body[i] == '*' -> {
+                        flush(); italic = !italic; i += 1
+                    }
+                    else -> {
+                        buf.append(body[i]); i += 1
+                    }
+                }
+            }
+            flush()
         }
     }
 }
