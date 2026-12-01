@@ -248,6 +248,19 @@ fun LibCraftSuiteRoot(
     var docsBold by remember { mutableStateOf(false) }
     var docsItalic by remember { mutableStateOf(false) }
     var docsCenter by remember { mutableStateOf(false) }
+    var wordTitle by remember { mutableStateOf("Open Studio Handbook.docx") }
+    var wordText by remember {
+        mutableStateOf(
+            """# The Open Studio Handbook
+## 1. Why share a studio?
+Every Thursday evening the old print shop on Alder Street fills with people who make things. LibWord reads and writes real .docx OOXML files using libcraft-core across Android and Fedora.
+### What we agree on
+- Leave every workbench cleaner than you found it.
+- Label shared tools, inks, and paper stock clearly.
+## 2. Membership & Editing
+Tap Open .docx to load any Word file from storage, edit directly on this page, or tap Save .docx to export a standard .docx file."""
+        )
+    }
     var gridCell by remember { mutableStateOf("C4") }
     var pdfHighlight by remember { mutableStateOf(true) }
     var pdfBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -311,6 +324,49 @@ fun LibCraftSuiteRoot(
         }
     }
 
+    val openDocxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes != null) {
+                    val fname = uri.lastPathSegment?.substringAfterLast('/') ?: "Document.docx"
+                    val parsed = withContext(Dispatchers.IO) {
+                        NativeBridge.safeParseDocx(bytes, fname)
+                    }
+                    if (parsed != null) {
+                        wordTitle = fname
+                        wordText = parsed
+                        onSelectApp(SuiteApp.LibWord)
+                        route = DockRoute.Root
+                        showMsg("Opened $fname")
+                    } else {
+                        showMsg("Could not parse .docx file")
+                    }
+                }
+            }
+        }
+    }
+
+    val saveDocxLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    val bytes = NativeBridge.safeBuildDocx(wordTitle, wordText) ?: return@withContext false
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+                }
+                showMsg(if (ok) "Saved $wordTitle" else "Failed to save .docx")
+            }
+        }
+    }
+
     PredictiveBackHandler(enabled = route != DockRoute.Root) { events ->
         try {
             events.collect { ev ->
@@ -348,6 +404,11 @@ fun LibCraftSuiteRoot(
             ) {
                 RootWorkspaceContent(
                     activeApp = activeApp,
+                    wordTitle = wordTitle,
+                    wordText = wordText,
+                    onWordTextChange = {},
+                    onOpenDocx = {},
+                    onSaveDocx = {},
                     docsBold = docsBold,
                     docsItalic = docsItalic,
                     docsCenter = docsCenter,
@@ -394,6 +455,15 @@ fun LibCraftSuiteRoot(
             when (route) {
                 DockRoute.Root -> RootWorkspaceContent(
                     activeApp = activeApp,
+                    wordTitle = wordTitle,
+                    wordText = wordText,
+                    onWordTextChange = { wordText = it },
+                    onOpenDocx = {
+                        openDocxLauncher.launch(
+                            arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                        )
+                    },
+                    onSaveDocx = { saveDocxLauncher.launch(wordTitle) },
                     docsBold = docsBold,
                     docsItalic = docsItalic,
                     docsCenter = docsCenter,
@@ -566,10 +636,15 @@ fun LibCraftSuiteRoot(
                 ) {
                     when (activeApp) {
                         SuiteApp.LibWord -> {
+                            FmtPillChip("Open .docx", false) {
+                                openDocxLauncher.launch(
+                                    arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                                )
+                            }
+                            FmtPillChip("Save .docx", false) { saveDocxLauncher.launch(wordTitle) }
                             FmtPillChip("B", docsBold) { docsBold = !docsBold }
                             FmtPillChip("I", docsItalic) { docsItalic = !docsItalic }
-                            FmtPillChip("Left", !docsCenter) { docsCenter = false }
-                            FmtPillChip("Center", docsCenter) { docsCenter = true }
+                            FmtPillChip("Center", docsCenter) { docsCenter = !docsCenter }
                             FmtPillChip("More A̲", false) { route = DockRoute.Inspector }
                         }
                         SuiteApp.LibGrid -> {
@@ -1023,6 +1098,11 @@ private fun MorphingZeroSumDock(
 @Composable
 private fun RootWorkspaceContent(
     activeApp: SuiteApp,
+    wordTitle: String,
+    wordText: String,
+    onWordTextChange: (String) -> Unit,
+    onOpenDocx: () -> Unit,
+    onSaveDocx: () -> Unit,
     docsBold: Boolean,
     docsItalic: Boolean,
     docsCenter: Boolean,
@@ -1055,40 +1135,84 @@ private fun RootWorkspaceContent(
     ) {
         when (activeApp) {
             SuiteApp.LibWord -> {
+                val stats = remember(wordText) { NativeBridge.safeWordStats(wordText) }
+                val headings = remember(wordText) {
+                    wordText.lines()
+                        .filter { it.startsWith("#") }
+                        .map { it.trimStart('#', ' ') }
+                        .filter { it.isNotEmpty() }
+                }
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Text(
-                            text = "The Open Studio Handbook",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = if (docsCenter) TextAlign.Center else TextAlign.Start,
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Google Docs ergonomics · Floating Pill Chrome · 324dp Morphing Dock",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Every Thursday evening the old print shop on Alder Street fills with people who make things. Tap Format on the bottom dock to toggle live bold, italic, and alignment controls powered by libcraft-core.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (docsBold) FontWeight.Bold else FontWeight.Normal,
-                            fontStyle = if (docsItalic) FontStyle.Italic else FontStyle.Normal,
-                            textAlign = if (docsCenter) TextAlign.Center else TextAlign.Start,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(140.dp))
-                        Text(
-                            text = "Page 2 · Scroll to test 0.84× Safari-style dock compaction.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = wordTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${stats.words} words · ${stats.paragraphs} paragraphs · OOXML",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FmtPillChip("Open", false, onOpenDocx)
+                                FmtPillChip("Save", true, onSaveDocx)
+                            }
+                        }
+                        if (headings.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                headings.take(5).forEach { h ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    ) {
+                                        Text(
+                                            text = h,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        BasicTextField(
+                            value = wordText,
+                            onValueChange = onWordTextChange,
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = (15f * zoom).sp,
+                                lineHeight = (22f * zoom).sp,
+                                fontWeight = if (docsBold) FontWeight.Bold else FontWeight.Normal,
+                                fontStyle = if (docsItalic) FontStyle.Italic else FontStyle.Normal,
+                                textAlign = if (docsCenter) TextAlign.Center else TextAlign.Start,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(420.dp),
                         )
                     }
                 }

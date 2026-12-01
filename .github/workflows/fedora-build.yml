@@ -3,7 +3,17 @@ name: Fedora GTK4 Build
 on:
   push:
     branches: [main]
+    paths:
+      - "apps/libcraft-demo/**"
+      - "crates/libcraft-gtk/**"
+      - "packaging/fedora/**"
+      - ".github/workflows/fedora-build.yml"
   pull_request:
+    paths:
+      - "apps/libcraft-demo/**"
+      - "crates/libcraft-gtk/**"
+      - "packaging/fedora/**"
+      - ".github/workflows/fedora-build.yml"
   workflow_dispatch:
 
 permissions:
