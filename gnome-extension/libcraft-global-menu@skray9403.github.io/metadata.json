@@ -1,0 +1,8 @@
+{
+  "uuid": "libcraft-global-menu@skray9403.github.io",
+  "name": "LibCraft Global Menu",
+  "description": "Displays org.gtk.Menus menubars in the GNOME Shell top panel for LibCraft Suite and GTK4/GApplication apps.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "url": "https://github.com/skray9403/libcraft-suite",
+  "version": 1
+}
