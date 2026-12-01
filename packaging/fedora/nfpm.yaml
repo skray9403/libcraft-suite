@@ -14,3 +14,9 @@ contents:
     dst: /usr/bin/libcraft
   - src: packaging/fedora/io.github.skray9403.LibCraft.desktop
     dst: /usr/share/applications/io.github.skray9403.LibCraft.desktop
+  - src: gnome-extension/libcraft-global-menu@skray9403.github.io/metadata.json
+    dst: /usr/share/gnome-shell/extensions/libcraft-global-menu@skray9403.github.io/metadata.json
+  - src: gnome-extension/libcraft-global-menu@skray9403.github.io/extension.js
+    dst: /usr/share/gnome-shell/extensions/libcraft-global-menu@skray9403.github.io/extension.js
+  - src: gnome-extension/libcraft-global-menu@skray9403.github.io/stylesheet.css
+    dst: /usr/share/gnome-shell/extensions/libcraft-global-menu@skray9403.github.io/stylesheet.css

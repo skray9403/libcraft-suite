@@ -6,5 +6,5 @@ Exec=libcraft %U
 Icon=application-pdf
 Terminal=false
 Categories=Office;Graphics;GTK;
-MimeType=application/pdf;
+MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;text/csv;
 StartupNotify=true

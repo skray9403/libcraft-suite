@@ -95,9 +95,40 @@ struct LoadedPdf {
 }
 
 fn main() -> gtk::glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
 
-    app.connect_activate(|app| {
+    let state_slot: Rc<
+        RefCell<Option<(adw::ApplicationWindow, Rc<dyn Fn(&std::path::Path)>)>>,
+    > = Rc::new(RefCell::new(None));
+
+    {
+        let state_slot = Rc::clone(&state_slot);
+        app.connect_activate(move |app| {
+            let mut guard = state_slot.borrow_mut();
+            let (win, _) = guard.get_or_insert_with(|| build_window(app));
+            win.present();
+        });
+    }
+
+    {
+        let state_slot = Rc::clone(&state_slot);
+        app.connect_open(move |app, files, _| {
+            let mut guard = state_slot.borrow_mut();
+            let (win, open_fn) = guard.get_or_insert_with(|| build_window(app));
+            win.present();
+            if let Some(path) = files.iter().find_map(|f| f.path()) {
+                open_fn(&path);
+            }
+        });
+    }
+
+    app.run()
+}
+
+fn build_window(app: &adw::Application) -> (adw::ApplicationWindow, Rc<dyn Fn(&std::path::Path)>) {
         let active_idx = Rc::new(Cell::new(0_usize));
         let loaded_pdf: Rc<RefCell<Option<LoadedPdf>>> = Rc::new(RefCell::new(None));
 
@@ -327,9 +358,7 @@ fn main() -> gtk::glib::ExitCode {
             })
         };
 
-        let open_active_action: Rc<dyn Fn()> = {
-            let win = shell.window.clone();
-            let active_idx = Rc::clone(&active_idx);
+        let open_path_for_kind: Rc<dyn Fn(CraftAppKind, &std::path::Path)> = {
             let loaded_pdf = Rc::clone(&loaded_pdf);
             let word_state = word_state.clone();
             let grid_state = grid_state.clone();
@@ -345,6 +374,70 @@ fn main() -> gtk::glib::ExitCode {
             let render_fig_ui = Rc::clone(&render_fig_ui);
             let rebuild_fig_sidebar = Rc::clone(&rebuild_fig_sidebar);
 
+            Rc::new(move |kind: CraftAppKind, path: &std::path::Path| match kind {
+                CraftAppKind::LibPDF => match PdfDocument::open_file(path) {
+                    Ok(doc) => {
+                        let filename = path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "Document.pdf".into());
+                        let count = doc.page_count();
+                        *loaded_pdf.borrow_mut() = Some(LoadedPdf {
+                            filename: filename.clone(),
+                            doc,
+                            current_page: 0,
+                        });
+                        tab_page.set_title(&filename);
+                        content_stack.set_visible_child_name("canvas");
+                        rebuild_pdf_sidebar();
+                        render_pdf_page_ui(0);
+                        toast_overlay.add_toast(adw::Toast::new(&format!(
+                            "Opened {filename} ({count} pages)"
+                        )));
+                    }
+                    Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
+                },
+                CraftAppKind::LibWord => match WordDocument::open_file(path) {
+                    Ok(doc) => {
+                        let title = doc.title.clone();
+                        word_state.load_document(&doc);
+                        tab_page.set_title(&title);
+                        window_title.set_title(&title);
+                        content_stack.set_visible_child_name("word");
+                        left_split.set_sidebar(Some(&word_state.build_sidebar()));
+                        right_split.set_sidebar(Some(&word_state.build_inspector()));
+                        toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
+                    }
+                    Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
+                },
+                CraftAppKind::LibGrid => match grid_state.load_from_path(path) {
+                    Ok(title) => {
+                        tab_page.set_title(&title);
+                        window_title.set_title(&title);
+                        content_stack.set_visible_child_name("grid");
+                        left_split.set_sidebar(Some(&grid_state.build_sidebar()));
+                        right_split.set_sidebar(Some(&grid_state.build_inspector()));
+                        toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
+                    }
+                    Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
+                },
+                CraftAppKind::LibFig => match fig_state.load_from_path(path) {
+                    Ok(title) => {
+                        content_stack.set_visible_child_name("canvas");
+                        rebuild_fig_sidebar();
+                        render_fig_ui();
+                        toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
+                    }
+                    Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
+                },
+            })
+        };
+
+        let open_active_action: Rc<dyn Fn()> = {
+            let win = shell.window.clone();
+            let active_idx = Rc::clone(&active_idx);
+            let open_path_for_kind = Rc::clone(&open_path_for_kind);
+
             Rc::new(move || {
                 let kind = APPS[active_idx.get()].kind;
                 let dialog_title = match kind {
@@ -353,78 +446,9 @@ fn main() -> gtk::glib::ExitCode {
                     CraftAppKind::LibGrid => "Open Spreadsheet (.xlsx / .csv)",
                     CraftAppKind::LibFig => "Open Design (.figcraft)",
                 };
-
-                let loaded_pdf = Rc::clone(&loaded_pdf);
-                let word_state = word_state.clone();
-                let grid_state = grid_state.clone();
-                let fig_state = fig_state.clone();
-                let toast_overlay = toast_overlay.clone();
-                let tab_page = tab_page.clone();
-                let window_title = window_title.clone();
-                let content_stack = content_stack.clone();
-                let left_split = left_split.clone();
-                let right_split = right_split.clone();
-                let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
-                let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
-                let render_fig_ui = Rc::clone(&render_fig_ui);
-                let rebuild_fig_sidebar = Rc::clone(&rebuild_fig_sidebar);
-
-                open_file_dialog(&win, dialog_title, move |path| match kind {
-                    CraftAppKind::LibPDF => match PdfDocument::open_file(&path) {
-                        Ok(doc) => {
-                            let filename = path
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| "Document.pdf".into());
-                            let count = doc.page_count();
-                            *loaded_pdf.borrow_mut() = Some(LoadedPdf {
-                                filename: filename.clone(),
-                                doc,
-                                current_page: 0,
-                            });
-                            tab_page.set_title(&filename);
-                            content_stack.set_visible_child_name("canvas");
-                            rebuild_pdf_sidebar();
-                            render_pdf_page_ui(0);
-                            toast_overlay.add_toast(adw::Toast::new(&format!(
-                                "Opened {filename} ({count} pages)"
-                            )));
-                        }
-                        Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
-                    },
-                    CraftAppKind::LibWord => match WordDocument::open_file(&path) {
-                        Ok(doc) => {
-                            let title = doc.title.clone();
-                            word_state.load_document(&doc);
-                            tab_page.set_title(&title);
-                            window_title.set_title(&title);
-                            content_stack.set_visible_child_name("word");
-                            left_split.set_sidebar(Some(&word_state.build_sidebar()));
-                            right_split.set_sidebar(Some(&word_state.build_inspector()));
-                            toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
-                        }
-                        Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
-                    },
-                    CraftAppKind::LibGrid => match grid_state.load_from_path(&path) {
-                        Ok(title) => {
-                            tab_page.set_title(&title);
-                            window_title.set_title(&title);
-                            content_stack.set_visible_child_name("grid");
-                            left_split.set_sidebar(Some(&grid_state.build_sidebar()));
-                            right_split.set_sidebar(Some(&grid_state.build_inspector()));
-                            toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
-                        }
-                        Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
-                    },
-                    CraftAppKind::LibFig => match fig_state.load_from_path(&path) {
-                        Ok(title) => {
-                            content_stack.set_visible_child_name("canvas");
-                            rebuild_fig_sidebar();
-                            render_fig_ui();
-                            toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
-                        }
-                        Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
-                    },
+                let open_path_for_kind = Rc::clone(&open_path_for_kind);
+                open_file_dialog(&win, dialog_title, move |path| {
+                    open_path_for_kind(kind, &path);
                 });
             })
         };
@@ -742,8 +766,34 @@ fn main() -> gtk::glib::ExitCode {
         app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
         app.set_accels_for_action("win.toggle-left-sidebar", &["F9"]);
 
-        shell.window.present();
-    });
+        let open_external_path: Rc<dyn Fn(&std::path::Path)> = {
+            let switcher = switcher.clone();
+            let toast_overlay = shell.toast_overlay.clone();
+            let open_path_for_kind = Rc::clone(&open_path_for_kind);
+            Rc::new(move |path: &std::path::Path| {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let target_idx = match ext.as_str() {
+                    "pdf" => Some(0_usize),
+                    "docx" => Some(1_usize),
+                    "xlsx" | "csv" => Some(2_usize),
+                    "figcraft" => Some(3_usize),
+                    _ => None,
+                };
+                if let Some(idx) = target_idx {
+                    switcher.set_selected(idx as u32);
+                    open_path_for_kind(APPS[idx].kind, path);
+                } else {
+                    toast_overlay.add_toast(adw::Toast::new(&format!(
+                        "Unsupported file type: {}",
+                        path.display()
+                    )));
+                }
+            })
+        };
 
-    app.run()
+        (shell.window, open_external_path)
 }

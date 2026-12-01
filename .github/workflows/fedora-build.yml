@@ -7,12 +7,14 @@ on:
       - "apps/libcraft-demo/**"
       - "crates/libcraft-gtk/**"
       - "packaging/fedora/**"
+      - "gnome-extension/**"
       - ".github/workflows/fedora-build.yml"
   pull_request:
     paths:
       - "apps/libcraft-demo/**"
       - "crates/libcraft-gtk/**"
       - "packaging/fedora/**"
+      - "gnome-extension/**"
       - ".github/workflows/fedora-build.yml"
   workflow_dispatch:
 
