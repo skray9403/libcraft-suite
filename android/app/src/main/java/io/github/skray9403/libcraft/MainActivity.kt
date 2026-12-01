@@ -1779,8 +1779,7 @@ private fun wrapSelection(tfv: TextFieldValue, prefix: String, suffix: String): 
 private fun buildRichWordAnnotatedString(src: String, zoom: Float): AnnotatedString = buildAnnotatedString {
     val lines = src.lines()
     lines.forEachIndexed { idx, raw ->
-        if (idx > 0) append("
-")
+        if (idx > 0) append('\n')
         val (style, body) = when {
             raw.startsWith("#### ") -> SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = (16f * zoom).sp) to raw.removePrefix("#### ")
             raw.startsWith("### ") -> SpanStyle(fontWeight = FontWeight.Bold, fontSize = (17f * zoom).sp) to raw.removePrefix("### ")
