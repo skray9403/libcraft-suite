@@ -8,7 +8,7 @@ use std::rc::Rc;
 use fig_view::FigViewState;
 use grid_view::GridViewState;
 use libcraft_core::pdf::PdfDocument;
-use libcraft_core::word::WordDocument;
+use libcraft_core::word::{ParagraphStyle, WordDocument};
 use libcraft_core::{CraftAppKind, commands_for, render_preview_rgba8};
 use libcraft_gtk::adw::prelude::*;
 use libcraft_gtk::canvas::TextureCanvas;
@@ -81,6 +81,7 @@ const APPS: [AppMeta; 4] = [
         accent_rgb: [0x84, 0x30, 0xCE],
         toolbar_cmds: &[
             "file.open",
+            "file.save",
             "view.zoomIn",
             "view.zoomOut",
             "view.zoomReset",
@@ -458,22 +459,25 @@ fn build_window(app: &adw::Application) -> (adw::ApplicationWindow, Rc<dyn Fn(&s
             let active_idx = Rc::clone(&active_idx);
             let word_state = word_state.clone();
             let grid_state = grid_state.clone();
+            let fig_state = fig_state.clone();
             let toast_overlay = shell.toast_overlay.clone();
             Rc::new(move || {
                 let kind = APPS[active_idx.get()].kind;
-                let default_name = match kind {
-                    CraftAppKind::LibWord => word_state.doc_title.borrow().clone(),
-                    CraftAppKind::LibGrid => grid_state.doc.borrow().title.clone(),
-                    CraftAppKind::LibPDF => "document.pdf".into(),
-                    CraftAppKind::LibFig => "design.figcraft".into(),
+                let (dialog_title, default_name) = match kind {
+                    CraftAppKind::LibWord => ("Save Word Document", word_state.doc_title.borrow().clone()),
+                    CraftAppKind::LibGrid => ("Save Spreadsheet", grid_state.doc.borrow().title.clone()),
+                    CraftAppKind::LibPDF => ("Save PDF", "document.pdf".into()),
+                    CraftAppKind::LibFig => ("Export PNG", "artboard.png".into()),
                 };
                 let word_state = word_state.clone();
                 let grid_state = grid_state.clone();
+                let fig_state = fig_state.clone();
                 let toast_overlay = toast_overlay.clone();
-                save_file_dialog(&win, "Save Document", &default_name, move |path| {
+                save_file_dialog(&win, dialog_title, &default_name, move |path| {
                     let res = match kind {
                         CraftAppKind::LibWord => word_state.save_to_path(&path),
                         CraftAppKind::LibGrid => grid_state.save_to_path(&path),
+                        CraftAppKind::LibFig => fig_state.export_png_to_path(&path),
                         _ => Ok(()),
                     };
                     match res {
@@ -572,6 +576,72 @@ fn build_window(app: &adw::Application) -> (adw::ApplicationWindow, Rc<dyn Fn(&s
                     let cmd_owned = cmd.to_string();
                     btn.connect_clicked(move |_| run_command(&cmd_owned));
                     format_bar.append(&btn);
+                }
+
+                if meta.kind == CraftAppKind::LibWord {
+                    let style_dd = gtk::DropDown::from_strings(&[
+                        "Normal",
+                        "Title",
+                        "Heading 1",
+                        "Heading 2",
+                        "Heading 3",
+                        "Bullet",
+                    ]);
+                    style_dd.set_tooltip_text(Some("Paragraph Style"));
+                    let word_state = word_state.clone();
+                    style_dd.connect_selected_notify(move |dd| {
+                        let style = match dd.selected() {
+                            1 => ParagraphStyle::Title,
+                            2 => ParagraphStyle::Heading1,
+                            3 => ParagraphStyle::Heading2,
+                            4 => ParagraphStyle::Heading3,
+                            5 => ParagraphStyle::ListBullet,
+                            _ => ParagraphStyle::Normal,
+                        };
+                        word_state.set_current_line_style(style);
+                    });
+                    format_bar.append(&style_dd);
+                } else if meta.kind == CraftAppKind::LibPDF {
+                    let prev_btn = gtk::Button::builder()
+                        .icon_name("go-previous-symbolic")
+                        .tooltip_text("Previous Page")
+                        .build();
+                    prev_btn.add_css_class("flat");
+                    let next_btn = gtk::Button::builder()
+                        .icon_name("go-next-symbolic")
+                        .tooltip_text("Next Page")
+                        .build();
+                    next_btn.add_css_class("flat");
+
+                    {
+                        let loaded_pdf = Rc::clone(&loaded_pdf);
+                        let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+                        prev_btn.connect_clicked(move |_| {
+                            let target = loaded_pdf
+                                .borrow()
+                                .as_ref()
+                                .and_then(|s| s.current_page.checked_sub(1));
+                            if let Some(p) = target {
+                                render_pdf_page_ui(p);
+                            }
+                        });
+                    }
+                    {
+                        let loaded_pdf = Rc::clone(&loaded_pdf);
+                        let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+                        next_btn.connect_clicked(move |_| {
+                            let target = loaded_pdf.borrow().as_ref().and_then(|s| {
+                                let next = s.current_page + 1;
+                                (next < s.doc.page_count()).then_some(next)
+                            });
+                            if let Some(p) = target {
+                                render_pdf_page_ui(p);
+                            }
+                        });
+                    }
+
+                    format_bar.append(&prev_btn);
+                    format_bar.append(&next_btn);
                 }
 
                 match meta.kind {

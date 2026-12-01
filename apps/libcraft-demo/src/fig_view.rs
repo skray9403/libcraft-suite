@@ -62,6 +62,14 @@ impl FigViewState {
         self.scale.set(1.5);
     }
 
+    pub fn export_png_to_path(&self, path: &Path) -> Result<(), String> {
+        let png_bytes = self
+            .scene
+            .borrow()
+            .render_png(None, self.scale.get())?;
+        std::fs::write(path, png_bytes).map_err(|e| format!("Write PNG failed: {e}"))
+    }
+
     pub fn build_sidebar(&self, on_select: Rc<dyn Fn()>) -> gtk::ScrolledWindow {
         let scene = self.scene.borrow();
         let nav = gtk::ListBox::new();

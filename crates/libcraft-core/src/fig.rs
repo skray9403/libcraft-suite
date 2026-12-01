@@ -186,6 +186,31 @@ impl FigScene {
     }
 
     pub fn render(&self, selected_idx: Option<usize>, scale: f32) -> Result<RenderedFig, String> {
+        let pixmap = self.render_pixmap(selected_idx, scale)?;
+        let w = pixmap.width();
+        let h = pixmap.height();
+
+        // Convert premultiplied RGBA to straight RGBA8
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for px in pixmap.pixels() {
+            let c = px.demultiply();
+            rgba.push(c.red());
+            rgba.push(c.green());
+            rgba.push(c.blue());
+            rgba.push(c.alpha());
+        }
+
+        Ok(RenderedFig { width: w, height: h, rgba })
+    }
+
+    pub fn render_png(&self, selected_idx: Option<usize>, scale: f32) -> Result<Vec<u8>, String> {
+        let pixmap = self.render_pixmap(selected_idx, scale)?;
+        pixmap
+            .encode_png()
+            .map_err(|e| format!("PNG encode failed: {e}"))
+    }
+
+    fn render_pixmap(&self, selected_idx: Option<usize>, scale: f32) -> Result<Pixmap, String> {
         let s = scale.clamp(0.5, 3.0);
         let w = (self.width * s).round().clamp(64.0, 2048.0) as u32;
         let h = (self.height * s).round().clamp(64.0, 2048.0) as u32;
@@ -252,17 +277,7 @@ impl FigScene {
             }
         }
 
-        // Convert premultiplied RGBA to straight RGBA8
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for px in pixmap.pixels() {
-            let c = px.demultiply();
-            rgba.push(c.red());
-            rgba.push(c.green());
-            rgba.push(c.blue());
-            rgba.push(c.alpha());
-        }
-
-        Ok(RenderedFig { width: w, height: h, rgba })
+        Ok(pixmap)
     }
 }
 

@@ -13,6 +13,7 @@ pub struct WordViewState {
     pub view: gtk::TextView,
     pub doc_title: Rc<RefCell<String>>,
     is_loading: Rc<Cell<bool>>,
+    on_change: Rc<dyn Fn()>,
 }
 
 impl WordViewState {
@@ -123,6 +124,7 @@ impl WordViewState {
             view,
             doc_title: Rc::new(RefCell::new("Open Studio Handbook.docx".into())),
             is_loading,
+            on_change,
         };
         state.load_document(&WordDocument::sample());
         state
@@ -292,6 +294,56 @@ impl WordViewState {
                 self.buffer.apply_tag(&tag, &start, &end);
             }
         }
+    }
+
+    pub fn set_current_line_style(&self, style: ParagraphStyle) {
+        let insert_iter = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        let line = insert_iter.line();
+        let Some(mut line_start) = self.buffer.iter_at_line(line) else {
+            return;
+        };
+        let mut line_end = line_start;
+        if !line_end.ends_line() {
+            line_end.forward_to_line_end();
+        }
+
+        let tag_table = self.buffer.tag_table();
+        for name in ["title", "h1", "h2", "h3"] {
+            if let Some(tag) = tag_table.lookup(name) {
+                self.buffer.remove_tag(&tag, &line_start, &line_end);
+            }
+        }
+
+        let raw = self.buffer.text(&line_start, &line_end, false);
+        if raw.starts_with("• ") && style != ParagraphStyle::ListBullet {
+            let mut bullet_end = line_start;
+            bullet_end.forward_chars(2);
+            self.buffer.delete(&mut line_start, &mut bullet_end);
+        } else if !raw.starts_with("• ") && style == ParagraphStyle::ListBullet {
+            self.buffer.insert(&mut line_start, "• ");
+        }
+
+        let Some(line_start) = self.buffer.iter_at_line(line) else {
+            return;
+        };
+        let mut line_end = line_start;
+        if !line_end.ends_line() {
+            line_end.forward_to_line_end();
+        }
+
+        let tag_name = match style {
+            ParagraphStyle::Title => Some("title"),
+            ParagraphStyle::Heading1 => Some("h1"),
+            ParagraphStyle::Heading2 => Some("h2"),
+            ParagraphStyle::Heading3 => Some("h3"),
+            ParagraphStyle::Normal | ParagraphStyle::ListBullet => None,
+        };
+        if let Some(name) = tag_name {
+            if let Some(tag) = tag_table.lookup(name) {
+                self.buffer.apply_tag(&tag, &line_start, &line_end);
+            }
+        }
+        (self.on_change)();
     }
 
     pub fn undo(&self) {
