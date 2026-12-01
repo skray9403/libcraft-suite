@@ -1,0 +1,356 @@
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+
+use libcraft_core::grid::GridDocument;
+use libcraft_gtk::adw::prelude::*;
+use libcraft_gtk::{adw, gtk};
+
+#[derive(Clone)]
+pub struct GridViewState {
+    pub root: gtk::Box,
+    pub doc: Rc<RefCell<GridDocument>>,
+    pub selected: Rc<Cell<(usize, usize)>>,
+    ref_lbl: gtk::Label,
+    fx_entry: gtk::Entry,
+    scroller: gtk::ScrolledWindow,
+    on_update: Rc<dyn Fn()>,
+}
+
+fn col_label(c: usize) -> String {
+    let mut n = c;
+    let mut s = String::new();
+    loop {
+        s.insert(0, (b'A' + (n % 26) as u8) as char);
+        if n < 26 {
+            break;
+        }
+        n = n / 26 - 1;
+    }
+    s
+}
+
+impl GridViewState {
+    pub fn new(on_update: Rc<dyn Fn()>) -> Self {
+        let doc = Rc::new(RefCell::new(GridDocument::sample()));
+        let selected = Rc::new(Cell::new((4_usize, 2_usize)));
+
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(14)
+            .margin_end(14)
+            .build();
+
+        let fx_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+
+        let ref_lbl = gtk::Label::new(Some("C5"));
+        ref_lbl.add_css_class("heading");
+        ref_lbl.set_width_chars(5);
+
+        let fx_entry = gtk::Entry::builder()
+            .text("=SUM(C2:C4)")
+            .hexpand(true)
+            .build();
+        let apply_btn = gtk::Button::with_label("Apply");
+        apply_btn.add_css_class("suggested-action");
+        let add_row_btn = gtk::Button::with_label("+ Row");
+
+        fx_row.append(&ref_lbl);
+        fx_row.append(&fx_entry);
+        fx_row.append(&apply_btn);
+        fx_row.append(&add_row_btn);
+        root.append(&fx_row);
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        root.append(&scroller);
+
+        let state = Self {
+            root,
+            doc,
+            selected,
+            ref_lbl,
+            fx_entry,
+            scroller,
+            on_update,
+        };
+
+        let apply_edit = {
+            let state = state.clone();
+            Rc::new(move || {
+                let (r, c) = state.selected.get();
+                let new_val = state.fx_entry.text().to_string();
+                {
+                    let mut guard = state.doc.borrow_mut();
+                    guard.normalize();
+                    if r < guard.rows.len() && c < guard.rows[r].len() {
+                        guard.rows[r][c] = new_val;
+                    }
+                }
+                state.rebuild_grid();
+                (state.on_update)();
+            })
+        };
+
+        {
+            let apply_edit = Rc::clone(&apply_edit);
+            apply_btn.connect_clicked(move |_| apply_edit());
+        }
+        {
+            let apply_edit = Rc::clone(&apply_edit);
+            state.fx_entry.connect_activate(move |_| apply_edit());
+        }
+        {
+            let state = state.clone();
+            add_row_btn.connect_clicked(move |_| {
+                {
+                    let mut guard = state.doc.borrow_mut();
+                    guard.normalize();
+                    let cols = guard.rows.first().map(|r| r.len()).unwrap_or(4);
+                    guard.rows.push(vec![String::new(); cols]);
+                }
+                state.rebuild_grid();
+                (state.on_update)();
+            });
+        }
+
+        state.rebuild_grid();
+        state
+    }
+
+    pub fn rebuild_grid(&self) {
+        let eval = self.doc.borrow().evaluate();
+        let (sel_r, sel_c) = self.selected.get();
+        let sel_r = sel_r.min(eval.row_count.saturating_sub(1));
+        let sel_c = sel_c.min(eval.col_count.saturating_sub(1));
+        self.selected.set((sel_r, sel_c));
+
+        self.ref_lbl
+            .set_text(&format!("{}{}", col_label(sel_c), sel_r + 1));
+        let raw_sel = eval
+            .rows
+            .get(sel_r)
+            .and_then(|r| r.get(sel_c))
+            .cloned()
+            .unwrap_or_default();
+        self.fx_entry.set_text(&raw_sel);
+
+        let grid = gtk::Grid::builder()
+            .row_spacing(2)
+            .column_spacing(2)
+            .column_homogeneous(false)
+            .build();
+
+        // Column headers
+        let corner = gtk::Label::new(Some("#"));
+        corner.add_css_class("dim-label");
+        corner.set_width_chars(4);
+        grid.attach(&corner, 0, 0, 1, 1);
+
+        for c in 0..eval.col_count {
+            let lbl = gtk::Label::new(Some(&col_label(c)));
+            lbl.add_css_class("heading");
+            lbl.set_hexpand(true);
+            grid.attach(&lbl, (c + 1) as i32, 0, 1, 1);
+        }
+
+        for r in 0..eval.row_count {
+            let row_hdr = gtk::Label::new(Some(&(r + 1).to_string()));
+            row_hdr.add_css_class("dim-label");
+            row_hdr.set_width_chars(4);
+            grid.attach(&row_hdr, 0, (r + 1) as i32, 1, 1);
+
+            for c in 0..eval.col_count {
+                let display_val = eval
+                    .evaluated
+                    .get(r)
+                    .and_then(|row| row.get(c))
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+                let raw_val = eval
+                    .rows
+                    .get(r)
+                    .and_then(|row| row.get(c))
+                    .map(|s| s.as_str())
+                    .unwrap_or("");
+
+                let btn = gtk::Button::with_label(if display_val.is_empty() {
+                    " "
+                } else {
+                    display_val
+                });
+                btn.set_hexpand(true);
+                if r == sel_r && c == sel_c {
+                    btn.add_css_class("suggested-action");
+                } else if r == 0 || raw_val.starts_with('=') {
+                    btn.add_css_class("accent");
+                } else {
+                    btn.add_css_class("flat");
+                }
+
+                let state = self.clone();
+                btn.connect_clicked(move |_| {
+                    state.selected.set((r, c));
+                    state.rebuild_grid();
+                    (state.on_update)();
+                });
+
+                grid.attach(&btn, (c + 1) as i32, (r + 1) as i32, 1, 1);
+            }
+        }
+
+        self.scroller.set_child(Some(&grid));
+    }
+
+    pub fn load_from_path(&self, path: &Path) -> Result<String, String> {
+        let title = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Sheet.xlsx".into());
+        let is_csv = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+
+        let doc = if is_csv {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("Read CSV failed: {e}"))?;
+            GridDocument::from_csv(&title, &text)
+        } else {
+            let bytes = std::fs::read(path).map_err(|e| format!("Read XLSX failed: {e}"))?;
+            GridDocument::open_xlsx_bytes(&bytes, &title)?
+        };
+
+        *self.doc.borrow_mut() = doc;
+        self.selected.set((0, 0));
+        self.rebuild_grid();
+        (self.on_update)();
+        Ok(title)
+    }
+
+    pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        let is_csv = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+
+        let guard = self.doc.borrow();
+        if is_csv {
+            let mut out = String::new();
+            for row in &guard.rows {
+                let escaped: Vec<String> = row
+                    .iter()
+                    .map(|c| {
+                        if c.contains(',') || c.contains('"') {
+                            format!("\"{}\"", c.replace('"', "\"\""))
+                        } else {
+                            c.clone()
+                        }
+                    })
+                    .collect();
+                out.push_str(&escaped.join(","));
+                out.push('\n');
+            }
+            std::fs::write(path, out).map_err(|e| format!("Write CSV failed: {e}"))
+        } else {
+            let bytes = guard.to_xlsx_bytes()?;
+            std::fs::write(path, bytes).map_err(|e| format!("Write XLSX failed: {e}"))
+        }
+    }
+
+    pub fn build_sidebar(&self) -> gtk::ScrolledWindow {
+        let eval = self.doc.borrow().evaluate();
+        let formula_count = eval
+            .rows
+            .iter()
+            .flatten()
+            .filter(|c| c.trim_start().starts_with('='))
+            .count();
+
+        let nav = gtk::ListBox::new();
+        nav.add_css_class("navigation-sidebar");
+        let items = [
+            format!("Sheet 1 · {}", eval.title),
+            format!("Grid: {} rows × {} cols", eval.row_count, eval.col_count),
+            format!("Active formulas: {formula_count}"),
+        ];
+        for item in items {
+            let lbl = gtk::Label::builder()
+                .label(item)
+                .xalign(0.0)
+                .margin_top(6)
+                .margin_bottom(6)
+                .margin_start(10)
+                .margin_end(10)
+                .build();
+            nav.append(&lbl);
+        }
+        gtk::ScrolledWindow::builder().vexpand(true).child(&nav).build()
+    }
+
+    pub fn build_inspector(&self) -> adw::PreferencesGroup {
+        let eval = self.doc.borrow().evaluate();
+        let (r, c) = self.selected.get();
+        let cell_ref = format!("{}{}", col_label(c), r + 1);
+        let raw = eval
+            .rows
+            .get(r)
+            .and_then(|row| row.get(c))
+            .cloned()
+            .unwrap_or_default();
+        let val = eval
+            .evaluated
+            .get(r)
+            .and_then(|row| row.get(c))
+            .cloned()
+            .unwrap_or_default();
+
+        let group = adw::PreferencesGroup::builder()
+            .title("LibGrid Inspector")
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        group.add(
+            &adw::ActionRow::builder()
+                .title("Active Cell")
+                .subtitle(cell_ref)
+                .build(),
+        );
+        group.add(
+            &adw::ActionRow::builder()
+                .title("Formula / Raw")
+                .subtitle(if raw.is_empty() {
+                    "(empty)".into()
+                } else {
+                    gtk::glib::markup_escape_text(&raw)
+                })
+                .build(),
+        );
+        group.add(
+            &adw::ActionRow::builder()
+                .title("Evaluated Value")
+                .subtitle(if val.is_empty() {
+                    "(empty)".into()
+                } else {
+                    gtk::glib::markup_escape_text(&val)
+                })
+                .build(),
+        );
+        group.add(
+            &adw::ActionRow::builder()
+                .title("Supported Calc")
+                .subtitle("=SUM, =AVERAGE, =MIN, =MAX, =COUNT, + - * /")
+                .build(),
+        );
+        group
+    }
+}

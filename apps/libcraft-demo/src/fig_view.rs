@@ -1,0 +1,181 @@
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+
+use libcraft_core::fig::FigScene;
+use libcraft_gtk::adw::prelude::*;
+use libcraft_gtk::canvas::TextureCanvas;
+use libcraft_gtk::{adw, gtk};
+
+#[derive(Clone)]
+pub struct FigViewState {
+    pub scene: Rc<RefCell<FigScene>>,
+    pub selected_idx: Rc<Cell<Option<usize>>>,
+    pub scale: Rc<Cell<f32>>,
+}
+
+impl FigViewState {
+    pub fn new() -> Self {
+        Self {
+            scene: Rc::new(RefCell::new(FigScene::sample())),
+            selected_idx: Rc::new(Cell::new(Some(0))),
+            scale: Rc::new(Cell::new(1.5)),
+        }
+    }
+
+    pub fn render_to_canvas(&self, canvas: &TextureCanvas) -> Result<(u32, u32, f64), String> {
+        let rendered = self
+            .scene
+            .borrow()
+            .render(self.selected_idx.get(), self.scale.get())?;
+        let metrics = canvas.set_rgba8(
+            rendered.width as i32,
+            rendered.height as i32,
+            rendered.rgba,
+        );
+        Ok((
+            rendered.width,
+            rendered.height,
+            metrics.upload_duration.as_secs_f64() * 1000.0,
+        ))
+    }
+
+    pub fn load_from_path(&self, path: &Path) -> Result<String, String> {
+        let title = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Design.figcraft".into());
+        let bytes = std::fs::read(path).map_err(|e| format!("Read .figcraft failed: {e}"))?;
+        let scene = FigScene::open_bytes(&bytes, &title)?;
+        let first_sel = if scene.nodes.is_empty() { None } else { Some(0) };
+        *self.scene.borrow_mut() = scene;
+        self.selected_idx.set(first_sel);
+        Ok(title)
+    }
+
+    pub fn zoom_by(&self, delta: f32) {
+        let next = (self.scale.get() + delta).clamp(0.5, 4.0);
+        self.scale.set(next);
+    }
+
+    pub fn reset_zoom(&self) {
+        self.scale.set(1.5);
+    }
+
+    pub fn build_sidebar(&self, on_select: Rc<dyn Fn()>) -> gtk::ScrolledWindow {
+        let scene = self.scene.borrow();
+        let nav = gtk::ListBox::new();
+        nav.add_css_class("navigation-sidebar");
+
+        let header = gtk::Label::builder()
+            .label(format!(
+                "# {} ({:.0}×{:.0})",
+                scene.page_name, scene.width, scene.height
+            ))
+            .xalign(0.0)
+            .margin_top(8)
+            .margin_bottom(6)
+            .margin_start(10)
+            .margin_end(10)
+            .build();
+        header.add_css_class("heading");
+        nav.append(&header);
+
+        for (idx, node) in scene.nodes.iter().enumerate() {
+            let row = gtk::ListBoxRow::new();
+            row.set_widget_name(&idx.to_string());
+            let prefix = match node.kind.as_str() {
+                "FRAME" => "▭",
+                "TEXT" => "T",
+                "ELLIPSE" => "◯",
+                _ => "◇",
+            };
+            let lbl = gtk::Label::builder()
+                .label(format!("  {prefix} {}", node.name))
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .margin_top(6)
+                .margin_bottom(6)
+                .margin_start(10)
+                .margin_end(10)
+                .build();
+            row.set_child(Some(&lbl));
+            nav.append(&row);
+        }
+
+        let selected_idx = Rc::clone(&self.selected_idx);
+        nav.connect_row_activated(move |_, row| {
+            if let Ok(idx) = row.widget_name().parse::<usize>() {
+                selected_idx.set(Some(idx));
+                on_select();
+            }
+        });
+
+        gtk::ScrolledWindow::builder().vexpand(true).child(&nav).build()
+    }
+
+    pub fn build_inspector(&self, upload_ms: Option<f64>) -> adw::PreferencesGroup {
+        let scene = self.scene.borrow();
+        let group = adw::PreferencesGroup::builder()
+            .title("LibFig Inspector")
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+
+        group.add(
+            &adw::ActionRow::builder()
+                .title("Artboard")
+                .subtitle(format!(
+                    "{:.0} × {:.0} px · {:.0}%",
+                    scene.width,
+                    scene.height,
+                    self.scale.get() * 100.0
+                ))
+                .build(),
+        );
+        group.add(
+            &adw::ActionRow::builder()
+                .title("Renderer")
+                .subtitle("tiny-skia 0.11 (CPU RGBA)")
+                .build(),
+        );
+        if let Some(ms) = upload_ms {
+            group.add(
+                &adw::ActionRow::builder()
+                    .title("GPU Upload")
+                    .subtitle(format!("{ms:.2} ms"))
+                    .build(),
+            );
+        }
+
+        if let Some(idx) = self.selected_idx.get() {
+            if let Some(node) = scene.nodes.get(idx) {
+                group.add(
+                    &adw::ActionRow::builder()
+                        .title("Selected Layer")
+                        .subtitle(format!("{} ({})", node.name, node.kind))
+                        .build(),
+                );
+                group.add(
+                    &adw::ActionRow::builder()
+                        .title("Bounds")
+                        .subtitle(format!(
+                            "x:{:.0} y:{:.0} · {:.0}×{:.0}",
+                            node.x, node.y, node.width, node.height
+                        ))
+                        .build(),
+                );
+                group.add(
+                    &adw::ActionRow::builder()
+                        .title("Fill &amp; Radius")
+                        .subtitle(format!("{} · r={:.0}px", node.fill_hex, node.corner_radius))
+                        .build(),
+                );
+            }
+        }
+
+        group
+    }
+}
