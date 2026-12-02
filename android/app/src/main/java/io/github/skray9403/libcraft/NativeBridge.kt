@@ -52,9 +52,10 @@ object NativeBridge {
     external fun pdfPageCount(pdfBytes: ByteArray): Int
     external fun renderPdfPage(pdfBytes: ByteArray, pageIndex: Int, scale: Float): ByteArray
 
-    // LibWord (OOXML .docx)
+    // LibWord (OOXML .docx + PDF export)
     external fun wordParseDocx(docxBytes: ByteArray, title: String): String
     external fun wordBuildDocx(title: String, markedText: String): ByteArray
+    external fun wordBuildPdf(title: String, markedText: String): ByteArray
     external fun wordStatsJson(markedText: String): String
 
     // LibGrid (.xlsx / .csv + Calc Engine)
@@ -85,6 +86,11 @@ object NativeBridge {
 
     fun safeBuildDocx(title: String, markedText: String): ByteArray? {
         val bytes = runCatching { wordBuildDocx(title, markedText) }.getOrNull()
+        return if (bytes == null || bytes.isEmpty()) null else bytes
+    }
+
+    fun safeBuildPdf(title: String, markedText: String): ByteArray? {
+        val bytes = runCatching { wordBuildPdf(title, markedText) }.getOrNull()
         return if (bytes == null || bytes.isEmpty()) null else bytes
     }
 

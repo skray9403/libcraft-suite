@@ -204,6 +204,36 @@ mod android_jni {
     }
 
     #[no_mangle]
+    pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_wordBuildPdf<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        title: JString<'local>,
+        marked_text: JString<'local>,
+    ) -> jbyteArray {
+        let empty = |env: &JNIEnv<'local>| {
+            env.byte_array_from_slice(&[])
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut())
+        };
+        let title_str: String = env
+            .get_string(&title)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "Document.pdf".into());
+        let text_str: String = match env.get_string(&marked_text) {
+            Ok(s) => s.into(),
+            Err(_) => return empty(&env),
+        };
+        let doc = WordDocument::from_marked_text(title_str, &text_str);
+        match doc.to_pdf_bytes() {
+            Ok(bytes) => env
+                .byte_array_from_slice(&bytes)
+                .map(|a| a.into_raw())
+                .unwrap_or_else(|_| empty(&env)),
+            Err(_) => empty(&env),
+        }
+    }
+
+    #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_wordStatsJson<'local>(
         mut env: JNIEnv<'local>,
         _class: JClass<'local>,

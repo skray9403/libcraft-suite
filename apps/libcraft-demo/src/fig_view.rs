@@ -70,6 +70,53 @@ impl FigViewState {
         std::fs::write(path, png_bytes).map_err(|e| format!("Write PNG failed: {e}"))
     }
 
+    pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        let is_figcraft = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("figcraft"));
+        if is_figcraft {
+            let bytes = self.scene.borrow().to_figcraft_bytes()?;
+            std::fs::write(path, bytes).map_err(|e| format!("Write .figcraft failed: {e}"))
+        } else {
+            self.export_png_to_path(path)
+        }
+    }
+
+    pub fn cycle_selected_color(&self) {
+        const PALETTE: [&str; 7] = [
+            "#E8DEF8", "#1A73E8", "#188038", "#D93025", "#8430CE", "#FFFFFF", "#F1F3F4",
+        ];
+        let Some(idx) = self.selected_idx.get() else {
+            return;
+        };
+        let mut scene = self.scene.borrow_mut();
+        if let Some(node) = scene.nodes.get_mut(idx) {
+            let pos = PALETTE
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(&node.fill_hex))
+                .map(|i| (i + 1) % PALETTE.len())
+                .unwrap_or(0);
+            node.fill_hex = PALETTE[pos].to_string();
+        }
+    }
+
+    pub fn delete_selected(&self) {
+        let Some(idx) = self.selected_idx.get() else {
+            return;
+        };
+        let mut scene = self.scene.borrow_mut();
+        if idx < scene.nodes.len() {
+            scene.nodes.remove(idx);
+            let next = if scene.nodes.is_empty() {
+                None
+            } else {
+                Some(idx.min(scene.nodes.len() - 1))
+            };
+            self.selected_idx.set(next);
+        }
+    }
+
     pub fn nudge_selected(&self, dx: f32, dy: f32, dw: f32, dh: f32, dr: f32) {
         let Some(idx) = self.selected_idx.get() else {
             return;
@@ -203,12 +250,25 @@ impl FigViewState {
 
         if let Some(idx) = self.selected_idx.get() {
             if let Some(node) = scene.nodes.get(idx) {
-                group.add(
-                    &adw::ActionRow::builder()
-                        .title("Selected Layer")
-                        .subtitle(format!("{} ({})", node.name, node.kind))
-                        .build(),
-                );
+                let sel_row = adw::ActionRow::builder()
+                    .title("Selected Layer")
+                    .subtitle(format!("{} ({})", node.name, node.kind))
+                    .build();
+                let del_btn = gtk::Button::builder()
+                    .icon_name("user-trash-symbolic")
+                    .tooltip_text("Delete Layer")
+                    .build();
+                del_btn.add_css_class("flat");
+                {
+                    let fig = self.clone();
+                    let on_change = Rc::clone(&on_change);
+                    del_btn.connect_clicked(move |_| {
+                        fig.delete_selected();
+                        on_change();
+                    });
+                }
+                sel_row.add_suffix(&del_btn);
+                group.add(&sel_row);
 
                 let bounds_row = adw::ActionRow::builder()
                     .title("Bounds")
@@ -243,6 +303,17 @@ impl FigViewState {
                     .subtitle(format!("{} · r={:.0}px", node.fill_hex, node.corner_radius))
                     .build();
                 let rad_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                let color_btn = gtk::Button::with_label("Color");
+                color_btn.add_css_class("flat");
+                {
+                    let fig = self.clone();
+                    let on_change = Rc::clone(&on_change);
+                    color_btn.connect_clicked(move |_| {
+                        fig.cycle_selected_color();
+                        on_change();
+                    });
+                }
+                rad_box.append(&color_btn);
                 for (lbl, dr) in [("-R", -4.0), ("+R", 4.0)] {
                     let b = gtk::Button::with_label(lbl);
                     b.add_css_class("flat");

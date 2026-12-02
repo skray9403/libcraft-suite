@@ -1,11 +1,12 @@
 //! Pure-Rust `.figcraft` document parser & `tiny-skia` 2D vector artboard renderer
 //! for LibFig across Android (JNI) and Fedora (GTK4).
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 
 use serde::{Deserialize, Serialize};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
-use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FigNode {
@@ -210,6 +211,22 @@ impl FigScene {
             .map_err(|e| format!("PNG encode failed: {e}"))
     }
 
+    /// Serializes the scene into a `.figcraft` ZIP archive (`document.json`).
+    pub fn to_figcraft_bytes(&self) -> Result<Vec<u8>, String> {
+        let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zip.start_file("document.json", opts)
+                .map_err(|e| format!("Zip start_file failed: {e}"))?;
+            zip.write_all(&json)
+                .map_err(|e| format!("Zip write failed: {e}"))?;
+            zip.finish().map_err(|e| format!("Zip finish failed: {e}"))?;
+        }
+        Ok(buf.into_inner())
+    }
+
     fn render_pixmap(&self, selected_idx: Option<usize>, scale: f32) -> Result<Pixmap, String> {
         let s = scale.clamp(0.5, 3.0);
         let w = (self.width * s).round().clamp(64.0, 2048.0) as u32;
@@ -399,5 +416,14 @@ mod tests {
         let rendered = scene.render(Some(1), 1.5).expect("render fig");
         assert!(rendered.width > 500 && rendered.height > 800);
         assert_eq!(rendered.rgba.len(), (rendered.width * rendered.height * 4) as usize);
+    }
+
+    #[test]
+    fn figcraft_roundtrip_preserves_nodes() {
+        let scene = FigScene::sample();
+        let bytes = scene.to_figcraft_bytes().expect("serialize figcraft");
+        let parsed = FigScene::open_bytes(&bytes, "Roundtrip.figcraft").expect("parse figcraft");
+        assert_eq!(parsed.nodes.len(), scene.nodes.len());
+        assert_eq!(parsed.page_name, scene.page_name);
     }
 }

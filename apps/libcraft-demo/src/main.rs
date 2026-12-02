@@ -473,7 +473,7 @@ fn build_window(
                 let res = match kind {
                     CraftAppKind::LibWord => tab.word_state.save_to_path(&path),
                     CraftAppKind::LibGrid => tab.grid_state.save_to_path(&path),
-                    CraftAppKind::LibFig => tab.fig_state.export_png_to_path(&path),
+                    CraftAppKind::LibFig => tab.fig_state.save_to_path(&path),
                     _ => Ok(()),
                 };
                 match res {
