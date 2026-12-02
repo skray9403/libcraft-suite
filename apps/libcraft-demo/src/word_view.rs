@@ -363,6 +363,12 @@ impl WordViewState {
         doc.save_file(path)
     }
 
+    pub fn export_pdf_to_path(&self, path: &Path) -> Result<(), String> {
+        let doc = self.to_word_document();
+        let bytes = doc.to_pdf_bytes()?;
+        std::fs::write(path, bytes).map_err(|e| format!("Write PDF failed: {e}"))
+    }
+
     pub fn build_sidebar(&self) -> gtk::ScrolledWindow {
         let doc = self.to_word_document();
         let headings = doc.headings();

@@ -1,0 +1,125 @@
+name: Release (Fedora RPM + Android APK)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fedora:
+    name: Build Fedora (.rpm + binary)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install Fedora GTK4, libadwaita, and Rust toolchain
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc pkgconf-pkg-config git curl ca-certificates \
+            gtk4-devel libadwaita-devel rust cargo
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm-2.49.0-1.x86_64.rpm -o /tmp/nfpm.rpm
+          dnf install -y /tmp/nfpm.rpm
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: cargo test -p libcraft-core -p libcraft-gtk
+
+      - name: Build Fedora release binary & .rpm
+        run: |
+          TAG="${GITHUB_REF_NAME:-v0.1.0}"
+          VER="${TAG#v}"
+          cargo build --release -p libcraft-demo
+          mkdir -p dist-fedora
+          cp target/release/libcraft-demo dist-fedora/libcraft-x86_64
+          nfpm package -f packaging/fedora/nfpm.yaml -p rpm -t "dist-fedora/libcraft-${VER}-1.x86_64.rpm"
+
+      - name: Upload Fedora release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-fedora
+          path: dist-fedora/
+          if-no-files-found: error
+
+  android:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK 37.2 & NDK 28
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.0.13004108"
+
+      - name: Install Rust & cargo-ndk
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Run libcraft-core unit tests
+        run: cargo test -p libcraft-core
+
+      - name: Build libcraft_core.so for arm64-v8a
+        run: |
+          cargo install cargo-ndk --locked
+          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release -p libcraft-core
+
+      - name: Setup Gradle 9.6.0 & Build Debug APK
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Assemble Android Debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Copy APK for release
+        run: |
+          TAG="${GITHUB_REF_NAME:-v0.1.0}"
+          mkdir -p dist-android
+          cp android/app/build/outputs/apk/debug/*.apk "dist-android/libcraft-${TAG}-android-debug.apk"
+
+      - name: Upload Android release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist-android/
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [fedora, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Fedora artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-fedora
+          path: release-assets
+
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

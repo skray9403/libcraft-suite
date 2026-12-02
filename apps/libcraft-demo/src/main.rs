@@ -95,6 +95,17 @@ struct LoadedPdf {
     current_page: usize,
 }
 
+struct TabSession {
+    active_idx: Cell<usize>,
+    loaded_pdf: RefCell<Option<LoadedPdf>>,
+    word_state: WordViewState,
+    grid_state: GridViewState,
+    fig_state: FigViewState,
+    canvas: TextureCanvas,
+    content_stack: gtk::Stack,
+    tab_page: adw::TabPage,
+}
+
 fn main() -> gtk::glib::ExitCode {
     let app = adw::Application::builder()
         .application_id(APP_ID)
@@ -129,118 +140,93 @@ fn main() -> gtk::glib::ExitCode {
     app.run()
 }
 
-fn build_window(app: &adw::Application) -> (adw::ApplicationWindow, Rc<dyn Fn(&std::path::Path)>) {
-        let active_idx = Rc::new(Cell::new(0_usize));
-        let loaded_pdf: Rc<RefCell<Option<LoadedPdf>>> = Rc::new(RefCell::new(None));
+fn build_window(
+    app: &adw::Application,
+) -> (adw::ApplicationWindow, Rc<dyn Fn(&std::path::Path)>) {
+    let shell = LibCraftShell::new(
+        app,
+        ShellConfig {
+            app_name: "LibCraft Suite".into(),
+            title: APPS[0].doc_title.into(),
+            subtitle: APPS[0].subtitle.into(),
+            default_width: 1320,
+            default_height: 840,
+            menu_placement: MenuPlacement::GlobalTopBar,
+            menus: default_suite_menus(),
+        },
+    );
 
-        let shell = LibCraftShell::new(
-            app,
-            ShellConfig {
-                app_name: "LibCraft Suite".into(),
-                title: APPS[0].doc_title.into(),
-                subtitle: APPS[0].subtitle.into(),
-                default_width: 1320,
-                default_height: 840,
-                menu_placement: MenuPlacement::GlobalTopBar,
-                menus: default_suite_menus(),
-            },
-        );
+    let app_names: Vec<&str> = APPS.iter().map(|a| a.name).collect();
+    let switcher = gtk::DropDown::from_strings(&app_names);
+    switcher.set_tooltip_text(Some("Switch LibCraft App"));
+    shell.header_bar.pack_start(&switcher);
 
-        let app_names: Vec<&str> = APPS.iter().map(|a| a.name).collect();
-        let switcher = gtk::DropDown::from_strings(&app_names);
-        switcher.set_tooltip_text(Some("Switch LibCraft App"));
-        shell.header_bar.pack_start(&switcher);
+    let new_tab_btn = gtk::Button::builder()
+        .icon_name("tab-new-symbolic")
+        .tooltip_text("New Tab (Ctrl+N)")
+        .action_name("win.file-new")
+        .build();
+    shell.header_bar.pack_start(&new_tab_btn);
 
-        let format_bar = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(4)
-            .margin_top(4)
-            .margin_bottom(4)
-            .margin_start(10)
-            .margin_end(10)
-            .build();
-        format_bar.add_css_class("toolbar");
-        shell.add_top_toolbar(&format_bar);
+    let format_bar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(4)
+        .margin_top(4)
+        .margin_bottom(4)
+        .margin_start(10)
+        .margin_end(10)
+        .build();
+    format_bar.add_css_class("toolbar");
+    shell.add_top_toolbar(&format_bar);
 
-        let canvas = TextureCanvas::new("LibCraft Engine Canvas");
-        let content_stack = gtk::Stack::new();
-        content_stack.add_named(canvas.widget(), Some("canvas"));
+    let tabs: Rc<RefCell<Vec<Rc<TabSession>>>> = Rc::new(RefCell::new(Vec::new()));
+    let syncing_switcher = Rc::new(Cell::new(false));
 
-        let tab_page = shell.tab_view.append(&content_stack);
-        tab_page.set_title(APPS[0].doc_title);
+    let current_tab: Rc<dyn Fn() -> Option<Rc<TabSession>>> = {
+        let tab_view = shell.tab_view.clone();
+        let tabs = Rc::clone(&tabs);
+        Rc::new(move || {
+            let page = tab_view.selected_page()?;
+            tabs.borrow()
+                .iter()
+                .find(|t| t.tab_page == page)
+                .cloned()
+        })
+    };
 
-        let word_refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-        let word_state = WordViewState::new({
-            let slot = Rc::clone(&word_refresh_slot);
-            Rc::new(move || {
-                if let Some(cb) = slot.borrow().as_ref() {
-                    cb();
-                }
-            })
-        });
-        content_stack.add_named(&word_state.root, Some("word"));
+    let is_selected_tab = {
+        let tab_view = shell.tab_view.clone();
+        Rc::new(move |tab: &Rc<TabSession>| {
+            tab_view
+                .selected_page()
+                .is_some_and(|p| p == tab.tab_page)
+        })
+    };
 
-        let grid_refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-        let grid_state = GridViewState::new({
-            let slot = Rc::clone(&grid_refresh_slot);
-            Rc::new(move || {
-                if let Some(cb) = slot.borrow().as_ref() {
-                    cb();
-                }
-            })
-        });
-        content_stack.add_named(&grid_state.root, Some("grid"));
-
-        let fig_state = FigViewState::new();
-
-        {
-            let active_idx = Rc::clone(&active_idx);
-            let word_state = word_state.clone();
-            let left_split = shell.left_split.clone();
-            let right_split = shell.right_split.clone();
-            *word_refresh_slot.borrow_mut() = Some(Rc::new(move || {
-                if APPS[active_idx.get()].kind == CraftAppKind::LibWord {
-                    left_split.set_sidebar(Some(&word_state.build_sidebar()));
-                    right_split.set_sidebar(Some(&word_state.build_inspector()));
-                }
-            }));
-        }
-        {
-            let active_idx = Rc::clone(&active_idx);
-            let grid_state = grid_state.clone();
-            let left_split = shell.left_split.clone();
-            let right_split = shell.right_split.clone();
-            *grid_refresh_slot.borrow_mut() = Some(Rc::new(move || {
-                if APPS[active_idx.get()].kind == CraftAppKind::LibGrid {
-                    left_split.set_sidebar(Some(&grid_state.build_sidebar()));
-                    right_split.set_sidebar(Some(&grid_state.build_inspector()));
-                }
-            }));
-        }
-
-        let render_pdf_page_ui: Rc<dyn Fn(usize)> = {
-            let loaded_pdf = Rc::clone(&loaded_pdf);
-            let canvas = canvas.clone();
-            let window_title = shell.window_title.clone();
-            let right_split = shell.right_split.clone();
-            let toast_overlay = shell.toast_overlay.clone();
-            Rc::new(move |page_idx: usize| {
-                let mut guard = loaded_pdf.borrow_mut();
-                let Some(state) = guard.as_mut() else {
-                    return;
-                };
-                let total = state.doc.page_count();
-                if page_idx >= total {
-                    return;
-                }
-                state.current_page = page_idx;
-                match state.doc.render_page(page_idx, 1.75) {
-                    Ok(rendered) => {
-                        let m = canvas.set_rgba8(
-                            rendered.width as i32,
-                            rendered.height as i32,
-                            rendered.rgba,
-                        );
+    let render_pdf_page_ui: Rc<dyn Fn(&Rc<TabSession>, usize)> = {
+        let window_title = shell.window_title.clone();
+        let right_split = shell.right_split.clone();
+        let toast_overlay = shell.toast_overlay.clone();
+        let is_selected_tab = Rc::clone(&is_selected_tab);
+        Rc::new(move |tab: &Rc<TabSession>, page_idx: usize| {
+            let mut guard = tab.loaded_pdf.borrow_mut();
+            let Some(state) = guard.as_mut() else {
+                return;
+            };
+            let total = state.doc.page_count();
+            if page_idx >= total {
+                return;
+            }
+            state.current_page = page_idx;
+            match state.doc.render_page(page_idx, 1.75) {
+                Ok(rendered) => {
+                    let m = tab.canvas.set_rgba8(
+                        rendered.width as i32,
+                        rendered.height as i32,
+                        rendered.rgba,
+                    );
+                    tab.tab_page.set_title(&state.filename);
+                    if is_selected_tab(tab) {
                         window_title.set_title(&state.filename);
                         window_title.set_subtitle(&format!(
                             "Page {} of {} · hayro",
@@ -278,104 +264,107 @@ fn build_window(app: &adw::Application) -> (adw::ApplicationWindow, Rc<dyn Fn(&s
                         );
                         right_split.set_sidebar(Some(&group));
                     }
-                    Err(e) => {
-                        toast_overlay.add_toast(adw::Toast::new(&format!("Render error: {e}")));
-                    }
                 }
-            })
-        };
+                Err(e) => {
+                    toast_overlay.add_toast(adw::Toast::new(&format!("Render error: {e}")));
+                }
+            }
+        })
+    };
 
-        let rebuild_pdf_sidebar: Rc<dyn Fn()> = {
-            let loaded_pdf = Rc::clone(&loaded_pdf);
-            let left_split = shell.left_split.clone();
-            let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
-            Rc::new(move || {
-                let guard = loaded_pdf.borrow();
-                let Some(state) = guard.as_ref() else {
-                    return;
-                };
-                let total = state.doc.page_count();
-                let nav = gtk::ListBox::new();
-                nav.add_css_class("navigation-sidebar");
-                for i in 0..total {
-                    let row = gtk::ListBoxRow::new();
-                    let lbl = gtk::Label::builder()
-                        .label(format!("Page {}", i + 1))
-                        .xalign(0.0)
-                        .margin_top(6)
-                        .margin_bottom(6)
-                        .margin_start(10)
-                        .margin_end(10)
-                        .build();
-                    row.set_child(Some(&lbl));
-                    nav.append(&row);
-                }
-                let render_cb = Rc::clone(&render_pdf_page_ui);
-                nav.connect_row_activated(move |_, row| {
-                    let idx = row.index().max(0) as usize;
-                    render_cb(idx);
-                });
-                let scroller = gtk::ScrolledWindow::builder()
-                    .vexpand(true)
-                    .child(&nav)
+    let rebuild_pdf_sidebar: Rc<dyn Fn(&Rc<TabSession>)> = {
+        let left_split = shell.left_split.clone();
+        let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+        Rc::new(move |tab: &Rc<TabSession>| {
+            let guard = tab.loaded_pdf.borrow();
+            let Some(state) = guard.as_ref() else {
+                return;
+            };
+            let total = state.doc.page_count();
+            let nav = gtk::ListBox::new();
+            nav.add_css_class("navigation-sidebar");
+            for i in 0..total {
+                let row = gtk::ListBoxRow::new();
+                let lbl = gtk::Label::builder()
+                    .label(format!("Page {}", i + 1))
+                    .xalign(0.0)
+                    .margin_top(6)
+                    .margin_bottom(6)
+                    .margin_start(10)
+                    .margin_end(10)
                     .build();
-                left_split.set_sidebar(Some(&scroller));
-            })
-        };
+                row.set_child(Some(&lbl));
+                nav.append(&row);
+            }
+            let render_cb = Rc::clone(&render_pdf_page_ui);
+            let tab_c = Rc::clone(tab);
+            nav.connect_row_activated(move |_, row| {
+                let idx = row.index().max(0) as usize;
+                render_cb(&tab_c, idx);
+            });
+            let scroller = gtk::ScrolledWindow::builder()
+                .vexpand(true)
+                .child(&nav)
+                .build();
+            left_split.set_sidebar(Some(&scroller));
+        })
+    };
 
-        let render_fig_ui: Rc<dyn Fn()> = {
-            let fig_state = fig_state.clone();
-            let canvas = canvas.clone();
-            let window_title = shell.window_title.clone();
-            let tab_page = tab_page.clone();
-            let right_split = shell.right_split.clone();
-            let toast_overlay = shell.toast_overlay.clone();
-            Rc::new(move || {
-                let title = fig_state.scene.borrow().title.clone();
-                let count = fig_state.scene.borrow().nodes.len();
+    let render_fig_slot: Rc<RefCell<Option<Rc<dyn Fn(&Rc<TabSession>)>>>> =
+        Rc::new(RefCell::new(None));
+
+    let render_fig_ui: Rc<dyn Fn(&Rc<TabSession>)> = {
+        let window_title = shell.window_title.clone();
+        let left_split = shell.left_split.clone();
+        let right_split = shell.right_split.clone();
+        let toast_overlay = shell.toast_overlay.clone();
+        let is_selected_tab = Rc::clone(&is_selected_tab);
+        let render_fig_slot = Rc::clone(&render_fig_slot);
+        Rc::new(move |tab: &Rc<TabSession>| {
+            let title = tab.fig_state.scene.borrow().title.clone();
+            let count = tab.fig_state.scene.borrow().nodes.len();
+            tab.tab_page.set_title(&title);
+
+            let on_fig_change: Rc<dyn Fn()> = {
+                let tab = Rc::clone(tab);
+                let slot = Rc::clone(&render_fig_slot);
+                Rc::new(move || {
+                    if let Some(cb) = slot.borrow().as_ref() {
+                        cb(&tab);
+                    }
+                })
+            };
+
+            let ms_opt = match tab.fig_state.render_to_canvas(&tab.canvas) {
+                Ok((_, _, ms)) => Some(ms),
+                Err(e) => {
+                    toast_overlay.add_toast(adw::Toast::new(&format!("Fig render error: {e}")));
+                    None
+                }
+            };
+
+            if is_selected_tab(tab) {
                 window_title.set_title(&title);
                 window_title.set_subtitle(&format!("{count} layers · tiny-skia"));
-                tab_page.set_title(&title);
+                left_split.set_sidebar(Some(&tab.fig_state.build_sidebar(Rc::clone(&on_fig_change))));
+                right_split.set_sidebar(Some(&tab.fig_state.build_inspector(ms_opt, on_fig_change)));
+            }
+        })
+    };
+    *render_fig_slot.borrow_mut() = Some(Rc::clone(&render_fig_ui));
 
-                match fig_state.render_to_canvas(&canvas) {
-                    Ok((_, _, ms)) => {
-                        right_split.set_sidebar(Some(&fig_state.build_inspector(Some(ms))));
-                    }
-                    Err(e) => {
-                        toast_overlay.add_toast(adw::Toast::new(&format!("Fig render error: {e}")));
-                        right_split.set_sidebar(Some(&fig_state.build_inspector(None)));
-                    }
-                }
-            })
-        };
+    let open_path_for_tab: Rc<dyn Fn(&Rc<TabSession>, CraftAppKind, &std::path::Path)> = {
+        let toast_overlay = shell.toast_overlay.clone();
+        let window_title = shell.window_title.clone();
+        let left_split = shell.left_split.clone();
+        let right_split = shell.right_split.clone();
+        let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+        let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
+        let render_fig_ui = Rc::clone(&render_fig_ui);
+        let is_selected_tab = Rc::clone(&is_selected_tab);
 
-        let rebuild_fig_sidebar: Rc<dyn Fn()> = {
-            let fig_state = fig_state.clone();
-            let left_split = shell.left_split.clone();
-            let render_fig_ui = Rc::clone(&render_fig_ui);
-            Rc::new(move || {
-                let sidebar = fig_state.build_sidebar(Rc::clone(&render_fig_ui));
-                left_split.set_sidebar(Some(&sidebar));
-            })
-        };
-
-        let open_path_for_kind: Rc<dyn Fn(CraftAppKind, &std::path::Path)> = {
-            let loaded_pdf = Rc::clone(&loaded_pdf);
-            let word_state = word_state.clone();
-            let grid_state = grid_state.clone();
-            let fig_state = fig_state.clone();
-            let toast_overlay = shell.toast_overlay.clone();
-            let tab_page = tab_page.clone();
-            let window_title = shell.window_title.clone();
-            let content_stack = content_stack.clone();
-            let left_split = shell.left_split.clone();
-            let right_split = shell.right_split.clone();
-            let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
-            let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
-            let render_fig_ui = Rc::clone(&render_fig_ui);
-            let rebuild_fig_sidebar = Rc::clone(&rebuild_fig_sidebar);
-
-            Rc::new(move |kind: CraftAppKind, path: &std::path::Path| match kind {
+        Rc::new(move |tab: &Rc<TabSession>, kind: CraftAppKind, path: &std::path::Path| {
+            match kind {
                 CraftAppKind::LibPDF => match PdfDocument::open_file(path) {
                     Ok(doc) => {
                         let filename = path
@@ -383,15 +372,17 @@ fn build_window(app: &adw::Application) -> (adw::ApplicationWindow, Rc<dyn Fn(&s
                             .map(|s| s.to_string_lossy().to_string())
                             .unwrap_or_else(|| "Document.pdf".into());
                         let count = doc.page_count();
-                        *loaded_pdf.borrow_mut() = Some(LoadedPdf {
+                        *tab.loaded_pdf.borrow_mut() = Some(LoadedPdf {
                             filename: filename.clone(),
                             doc,
                             current_page: 0,
                         });
-                        tab_page.set_title(&filename);
-                        content_stack.set_visible_child_name("canvas");
-                        rebuild_pdf_sidebar();
-                        render_pdf_page_ui(0);
+                        tab.tab_page.set_title(&filename);
+                        tab.content_stack.set_visible_child_name("canvas");
+                        if is_selected_tab(tab) {
+                            rebuild_pdf_sidebar(tab);
+                        }
+                        render_pdf_page_ui(tab, 0);
                         toast_overlay.add_toast(adw::Toast::new(&format!(
                             "Opened {filename} ({count} pages)"
                         )));
@@ -401,469 +392,637 @@ fn build_window(app: &adw::Application) -> (adw::ApplicationWindow, Rc<dyn Fn(&s
                 CraftAppKind::LibWord => match WordDocument::open_file(path) {
                     Ok(doc) => {
                         let title = doc.title.clone();
-                        word_state.load_document(&doc);
-                        tab_page.set_title(&title);
-                        window_title.set_title(&title);
-                        content_stack.set_visible_child_name("word");
-                        left_split.set_sidebar(Some(&word_state.build_sidebar()));
-                        right_split.set_sidebar(Some(&word_state.build_inspector()));
+                        tab.word_state.load_document(&doc);
+                        tab.tab_page.set_title(&title);
+                        tab.content_stack.set_visible_child_name("word");
+                        if is_selected_tab(tab) {
+                            window_title.set_title(&title);
+                            left_split.set_sidebar(Some(&tab.word_state.build_sidebar()));
+                            right_split.set_sidebar(Some(&tab.word_state.build_inspector()));
+                        }
                         toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
                     }
                     Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
                 },
-                CraftAppKind::LibGrid => match grid_state.load_from_path(path) {
+                CraftAppKind::LibGrid => match tab.grid_state.load_from_path(path) {
                     Ok(title) => {
-                        tab_page.set_title(&title);
-                        window_title.set_title(&title);
-                        content_stack.set_visible_child_name("grid");
-                        left_split.set_sidebar(Some(&grid_state.build_sidebar()));
-                        right_split.set_sidebar(Some(&grid_state.build_inspector()));
+                        tab.tab_page.set_title(&title);
+                        tab.content_stack.set_visible_child_name("grid");
+                        if is_selected_tab(tab) {
+                            window_title.set_title(&title);
+                            left_split.set_sidebar(Some(&tab.grid_state.build_sidebar()));
+                            right_split.set_sidebar(Some(&tab.grid_state.build_inspector()));
+                        }
                         toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
                     }
                     Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
                 },
-                CraftAppKind::LibFig => match fig_state.load_from_path(path) {
+                CraftAppKind::LibFig => match tab.fig_state.load_from_path(path) {
                     Ok(title) => {
-                        content_stack.set_visible_child_name("canvas");
-                        rebuild_fig_sidebar();
-                        render_fig_ui();
+                        tab.content_stack.set_visible_child_name("canvas");
+                        render_fig_ui(tab);
                         toast_overlay.add_toast(adw::Toast::new(&format!("Opened {title}")));
                     }
                     Err(err) => toast_overlay.add_toast(adw::Toast::new(&err)),
                 },
-            })
-        };
+            }
+        })
+    };
 
-        let open_active_action: Rc<dyn Fn()> = {
-            let win = shell.window.clone();
-            let active_idx = Rc::clone(&active_idx);
-            let open_path_for_kind = Rc::clone(&open_path_for_kind);
+    let open_active_action: Rc<dyn Fn()> = {
+        let win = shell.window.clone();
+        let current_tab = Rc::clone(&current_tab);
+        let open_path_for_tab = Rc::clone(&open_path_for_tab);
+        Rc::new(move || {
+            let Some(tab) = current_tab() else { return };
+            let kind = APPS[tab.active_idx.get()].kind;
+            let dialog_title = match kind {
+                CraftAppKind::LibPDF => "Open PDF Document",
+                CraftAppKind::LibWord => "Open Word Document (.docx)",
+                CraftAppKind::LibGrid => "Open Spreadsheet (.xlsx / .csv)",
+                CraftAppKind::LibFig => "Open Design (.figcraft)",
+            };
+            let open_path_for_tab = Rc::clone(&open_path_for_tab);
+            open_file_dialog(&win, dialog_title, move |path| {
+                open_path_for_tab(&tab, kind, &path);
+            });
+        })
+    };
 
-            Rc::new(move || {
-                let kind = APPS[active_idx.get()].kind;
-                let dialog_title = match kind {
-                    CraftAppKind::LibPDF => "Open PDF Document",
-                    CraftAppKind::LibWord => "Open Word Document (.docx)",
-                    CraftAppKind::LibGrid => "Open Spreadsheet (.xlsx / .csv)",
-                    CraftAppKind::LibFig => "Open Design (.figcraft)",
+    let save_active_action: Rc<dyn Fn()> = {
+        let win = shell.window.clone();
+        let current_tab = Rc::clone(&current_tab);
+        let toast_overlay = shell.toast_overlay.clone();
+        Rc::new(move || {
+            let Some(tab) = current_tab() else { return };
+            let kind = APPS[tab.active_idx.get()].kind;
+            let (dialog_title, default_name) = match kind {
+                CraftAppKind::LibWord => (
+                    "Save Word Document",
+                    tab.word_state.doc_title.borrow().clone(),
+                ),
+                CraftAppKind::LibGrid => (
+                    "Save Spreadsheet",
+                    tab.grid_state.doc.borrow().title.clone(),
+                ),
+                CraftAppKind::LibPDF => ("Save PDF", "document.pdf".into()),
+                CraftAppKind::LibFig => ("Export PNG", "artboard.png".into()),
+            };
+            let toast_overlay = toast_overlay.clone();
+            save_file_dialog(&win, dialog_title, &default_name, move |path| {
+                let res = match kind {
+                    CraftAppKind::LibWord => tab.word_state.save_to_path(&path),
+                    CraftAppKind::LibGrid => tab.grid_state.save_to_path(&path),
+                    CraftAppKind::LibFig => tab.fig_state.export_png_to_path(&path),
+                    _ => Ok(()),
                 };
-                let open_path_for_kind = Rc::clone(&open_path_for_kind);
-                open_file_dialog(&win, dialog_title, move |path| {
-                    open_path_for_kind(kind, &path);
-                });
-            })
-        };
+                match res {
+                    Ok(()) => toast_overlay
+                        .add_toast(adw::Toast::new(&format!("Saved {}", path.display()))),
+                    Err(e) => toast_overlay.add_toast(adw::Toast::new(&e)),
+                }
+            });
+        })
+    };
 
-        let save_active_action: Rc<dyn Fn()> = {
-            let win = shell.window.clone();
-            let active_idx = Rc::clone(&active_idx);
-            let word_state = word_state.clone();
-            let grid_state = grid_state.clone();
-            let fig_state = fig_state.clone();
-            let toast_overlay = shell.toast_overlay.clone();
-            Rc::new(move || {
-                let kind = APPS[active_idx.get()].kind;
-                let (dialog_title, default_name) = match kind {
-                    CraftAppKind::LibWord => ("Save Word Document", word_state.doc_title.borrow().clone()),
-                    CraftAppKind::LibGrid => ("Save Spreadsheet", grid_state.doc.borrow().title.clone()),
-                    CraftAppKind::LibPDF => ("Save PDF", "document.pdf".into()),
-                    CraftAppKind::LibFig => ("Export PNG", "artboard.png".into()),
-                };
-                let word_state = word_state.clone();
-                let grid_state = grid_state.clone();
-                let fig_state = fig_state.clone();
-                let toast_overlay = toast_overlay.clone();
-                save_file_dialog(&win, dialog_title, &default_name, move |path| {
-                    let res = match kind {
-                        CraftAppKind::LibWord => word_state.save_to_path(&path),
-                        CraftAppKind::LibGrid => grid_state.save_to_path(&path),
-                        CraftAppKind::LibFig => fig_state.export_png_to_path(&path),
-                        _ => Ok(()),
+    let export_pdf_action: Rc<dyn Fn()> = {
+        let win = shell.window.clone();
+        let current_tab = Rc::clone(&current_tab);
+        let toast_overlay = shell.toast_overlay.clone();
+        Rc::new(move || {
+            let Some(tab) = current_tab() else { return };
+            let kind = APPS[tab.active_idx.get()].kind;
+            if kind != CraftAppKind::LibWord {
+                toast_overlay.add_toast(adw::Toast::new(
+                    "Switch to LibWord to export a document as PDF",
+                ));
+                return;
+            }
+            let base = tab
+                .word_state
+                .doc_title
+                .borrow()
+                .trim_end_matches(".docx")
+                .to_string();
+            let default_name = format!("{base}.pdf");
+            let toast_overlay = toast_overlay.clone();
+            save_file_dialog(&win, "Export PDF", &default_name, move |path| {
+                match tab.word_state.export_pdf_to_path(&path) {
+                    Ok(()) => toast_overlay
+                        .add_toast(adw::Toast::new(&format!("Exported {}", path.display()))),
+                    Err(e) => toast_overlay.add_toast(adw::Toast::new(&e)),
+                }
+            });
+        })
+    };
+
+    let run_command: Rc<dyn Fn(&str)> = {
+        let current_tab = Rc::clone(&current_tab);
+        let open_active_action = Rc::clone(&open_active_action);
+        let save_active_action = Rc::clone(&save_active_action);
+        let export_pdf_action = Rc::clone(&export_pdf_action);
+        let render_fig_ui = Rc::clone(&render_fig_ui);
+        let toast_overlay = shell.toast_overlay.clone();
+        Rc::new(move |cmd: &str| {
+            let Some(tab) = current_tab() else { return };
+            let kind = APPS[tab.active_idx.get()].kind;
+            match cmd {
+                "file.open" => open_active_action(),
+                "file.save" => save_active_action(),
+                "file.exportPdf" => export_pdf_action(),
+                "edit.undo" if kind == CraftAppKind::LibWord => tab.word_state.undo(),
+                "edit.redo" if kind == CraftAppKind::LibWord => tab.word_state.redo(),
+                "format.bold" if kind == CraftAppKind::LibWord => {
+                    tab.word_state.toggle_tag("bold")
+                }
+                "format.italic" if kind == CraftAppKind::LibWord => {
+                    tab.word_state.toggle_tag("italic")
+                }
+                "format.underline" if kind == CraftAppKind::LibWord => {
+                    tab.word_state.toggle_tag("underline")
+                }
+                "view.zoomIn" => {
+                    if kind == CraftAppKind::LibFig {
+                        tab.fig_state.zoom_by(0.25);
+                        render_fig_ui(&tab);
+                    } else {
+                        tab.canvas.set_zoom(tab.canvas.zoom() + 0.15);
+                    }
+                }
+                "view.zoomOut" => {
+                    if kind == CraftAppKind::LibFig {
+                        tab.fig_state.zoom_by(-0.25);
+                        render_fig_ui(&tab);
+                    } else {
+                        tab.canvas.set_zoom(tab.canvas.zoom() - 0.15);
+                    }
+                }
+                "view.zoomReset" => {
+                    if kind == CraftAppKind::LibFig {
+                        tab.fig_state.reset_zoom();
+                        render_fig_ui(&tab);
+                    } else {
+                        tab.canvas.set_zoom(1.0);
+                    }
+                }
+                _ => {
+                    toast_overlay.add_toast(adw::Toast::new(&format!("Executed {cmd}")));
+                }
+            }
+        })
+    };
+
+    let rebuild_tab_view: Rc<dyn Fn(&Rc<TabSession>)> = {
+        let window_title = shell.window_title.clone();
+        let left_split = shell.left_split.clone();
+        let right_split = shell.right_split.clone();
+        let format_bar = format_bar.clone();
+        let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
+        let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+        let render_fig_ui = Rc::clone(&render_fig_ui);
+        let run_command = Rc::clone(&run_command);
+        let current_tab = Rc::clone(&current_tab);
+
+        Rc::new(move |tab: &Rc<TabSession>| {
+            let meta = APPS[tab.active_idx.get()];
+
+            while let Some(child) = format_bar.first_child() {
+                format_bar.remove(&child);
+            }
+            for &cmd in meta.toolbar_cmds {
+                let btn = gtk::Button::builder()
+                    .icon_name(symbolic_for_command(cmd))
+                    .tooltip_text(cmd)
+                    .build();
+                btn.add_css_class("flat");
+                let run_command = Rc::clone(&run_command);
+                let cmd_owned = cmd.to_string();
+                btn.connect_clicked(move |_| run_command(&cmd_owned));
+                format_bar.append(&btn);
+            }
+
+            if meta.kind == CraftAppKind::LibWord {
+                let style_dd = gtk::DropDown::from_strings(&[
+                    "Normal",
+                    "Title",
+                    "Heading 1",
+                    "Heading 2",
+                    "Heading 3",
+                    "Bullet",
+                ]);
+                style_dd.set_tooltip_text(Some("Paragraph Style"));
+                let tab_c = Rc::clone(tab);
+                style_dd.connect_selected_notify(move |dd| {
+                    let style = match dd.selected() {
+                        1 => ParagraphStyle::Title,
+                        2 => ParagraphStyle::Heading1,
+                        3 => ParagraphStyle::Heading2,
+                        4 => ParagraphStyle::Heading3,
+                        5 => ParagraphStyle::ListBullet,
+                        _ => ParagraphStyle::Normal,
                     };
-                    match res {
-                        Ok(()) => toast_overlay
-                            .add_toast(adw::Toast::new(&format!("Saved {}", path.display()))),
-                        Err(e) => toast_overlay.add_toast(adw::Toast::new(&e)),
-                    }
+                    tab_c.word_state.set_current_line_style(style);
                 });
-            })
-        };
+                format_bar.append(&style_dd);
+            } else if meta.kind == CraftAppKind::LibPDF {
+                let prev_btn = gtk::Button::builder()
+                    .icon_name("go-previous-symbolic")
+                    .tooltip_text("Previous Page")
+                    .build();
+                prev_btn.add_css_class("flat");
+                let next_btn = gtk::Button::builder()
+                    .icon_name("go-next-symbolic")
+                    .tooltip_text("Next Page")
+                    .build();
+                next_btn.add_css_class("flat");
 
-        let run_command: Rc<dyn Fn(&str)> = {
-            let active_idx = Rc::clone(&active_idx);
-            let open_active_action = Rc::clone(&open_active_action);
-            let save_active_action = Rc::clone(&save_active_action);
-            let word_state = word_state.clone();
-            let fig_state = fig_state.clone();
-            let canvas = canvas.clone();
-            let render_fig_ui = Rc::clone(&render_fig_ui);
-            let toast_overlay = shell.toast_overlay.clone();
-            Rc::new(move |cmd: &str| {
-                let kind = APPS[active_idx.get()].kind;
-                match cmd {
-                    "file.open" => open_active_action(),
-                    "file.save" => save_active_action(),
-                    "edit.undo" if kind == CraftAppKind::LibWord => word_state.undo(),
-                    "edit.redo" if kind == CraftAppKind::LibWord => word_state.redo(),
-                    "format.bold" if kind == CraftAppKind::LibWord => word_state.toggle_tag("bold"),
-                    "format.italic" if kind == CraftAppKind::LibWord => {
-                        word_state.toggle_tag("italic")
-                    }
-                    "format.underline" if kind == CraftAppKind::LibWord => {
-                        word_state.toggle_tag("underline")
-                    }
-                    "view.zoomIn" => {
-                        if kind == CraftAppKind::LibFig {
-                            fig_state.zoom_by(0.25);
-                            render_fig_ui();
-                        } else {
-                            canvas.set_zoom(canvas.zoom() + 0.15);
-                        }
-                    }
-                    "view.zoomOut" => {
-                        if kind == CraftAppKind::LibFig {
-                            fig_state.zoom_by(-0.25);
-                            render_fig_ui();
-                        } else {
-                            canvas.set_zoom(canvas.zoom() - 0.15);
-                        }
-                    }
-                    "view.zoomReset" => {
-                        if kind == CraftAppKind::LibFig {
-                            fig_state.reset_zoom();
-                            render_fig_ui();
-                        } else {
-                            canvas.set_zoom(1.0);
-                        }
-                    }
-                    _ => {
-                        toast_overlay.add_toast(adw::Toast::new(&format!("Executed {cmd}")));
-                    }
-                }
-            })
-        };
-
-        let rebuild_app_view: Rc<dyn Fn(usize)> = {
-            let window_title = shell.window_title.clone();
-            let left_split = shell.left_split.clone();
-            let right_split = shell.right_split.clone();
-            let format_bar = format_bar.clone();
-            let canvas = canvas.clone();
-            let content_stack = content_stack.clone();
-            let tab_page = tab_page.clone();
-            let loaded_pdf = Rc::clone(&loaded_pdf);
-            let rebuild_pdf_sidebar = Rc::clone(&rebuild_pdf_sidebar);
-            let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
-            let word_state = word_state.clone();
-            let grid_state = grid_state.clone();
-            let rebuild_fig_sidebar = Rc::clone(&rebuild_fig_sidebar);
-            let render_fig_ui = Rc::clone(&render_fig_ui);
-            let run_command = Rc::clone(&run_command);
-
-            Rc::new(move |idx: usize| {
-                let meta = APPS[idx];
-
-                while let Some(child) = format_bar.first_child() {
-                    format_bar.remove(&child);
-                }
-                for &cmd in meta.toolbar_cmds {
-                    let btn = gtk::Button::builder()
-                        .icon_name(symbolic_for_command(cmd))
-                        .tooltip_text(cmd)
-                        .build();
-                    btn.add_css_class("flat");
-                    let run_command = Rc::clone(&run_command);
-                    let cmd_owned = cmd.to_string();
-                    btn.connect_clicked(move |_| run_command(&cmd_owned));
-                    format_bar.append(&btn);
-                }
-
-                if meta.kind == CraftAppKind::LibWord {
-                    let style_dd = gtk::DropDown::from_strings(&[
-                        "Normal",
-                        "Title",
-                        "Heading 1",
-                        "Heading 2",
-                        "Heading 3",
-                        "Bullet",
-                    ]);
-                    style_dd.set_tooltip_text(Some("Paragraph Style"));
-                    let word_state = word_state.clone();
-                    style_dd.connect_selected_notify(move |dd| {
-                        let style = match dd.selected() {
-                            1 => ParagraphStyle::Title,
-                            2 => ParagraphStyle::Heading1,
-                            3 => ParagraphStyle::Heading2,
-                            4 => ParagraphStyle::Heading3,
-                            5 => ParagraphStyle::ListBullet,
-                            _ => ParagraphStyle::Normal,
-                        };
-                        word_state.set_current_line_style(style);
-                    });
-                    format_bar.append(&style_dd);
-                } else if meta.kind == CraftAppKind::LibPDF {
-                    let prev_btn = gtk::Button::builder()
-                        .icon_name("go-previous-symbolic")
-                        .tooltip_text("Previous Page")
-                        .build();
-                    prev_btn.add_css_class("flat");
-                    let next_btn = gtk::Button::builder()
-                        .icon_name("go-next-symbolic")
-                        .tooltip_text("Next Page")
-                        .build();
-                    next_btn.add_css_class("flat");
-
-                    {
-                        let loaded_pdf = Rc::clone(&loaded_pdf);
-                        let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
-                        prev_btn.connect_clicked(move |_| {
-                            let target = loaded_pdf
+                {
+                    let current_tab = Rc::clone(&current_tab);
+                    let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+                    prev_btn.connect_clicked(move |_| {
+                        if let Some(t) = current_tab() {
+                            let target = t
+                                .loaded_pdf
                                 .borrow()
                                 .as_ref()
                                 .and_then(|s| s.current_page.checked_sub(1));
                             if let Some(p) = target {
-                                render_pdf_page_ui(p);
+                                render_pdf_page_ui(&t, p);
                             }
-                        });
-                    }
-                    {
-                        let loaded_pdf = Rc::clone(&loaded_pdf);
-                        let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
-                        next_btn.connect_clicked(move |_| {
-                            let target = loaded_pdf.borrow().as_ref().and_then(|s| {
+                        }
+                    });
+                }
+                {
+                    let current_tab = Rc::clone(&current_tab);
+                    let render_pdf_page_ui = Rc::clone(&render_pdf_page_ui);
+                    next_btn.connect_clicked(move |_| {
+                        if let Some(t) = current_tab() {
+                            let target = t.loaded_pdf.borrow().as_ref().and_then(|s| {
                                 let next = s.current_page + 1;
                                 (next < s.doc.page_count()).then_some(next)
                             });
                             if let Some(p) = target {
-                                render_pdf_page_ui(p);
+                                render_pdf_page_ui(&t, p);
                             }
-                        });
-                    }
-
-                    format_bar.append(&prev_btn);
-                    format_bar.append(&next_btn);
+                        }
+                    });
                 }
 
-                match meta.kind {
-                    CraftAppKind::LibPDF => {
-                        content_stack.set_visible_child_name("canvas");
-                        if loaded_pdf.borrow().is_some() {
-                            rebuild_pdf_sidebar();
-                            let cur = loaded_pdf
-                                .borrow()
-                                .as_ref()
-                                .map(|p| p.current_page)
-                                .unwrap_or(0);
-                            render_pdf_page_ui(cur);
-                        } else {
-                            window_title.set_title(meta.doc_title);
-                            window_title.set_subtitle(meta.subtitle);
-                            tab_page.set_title(meta.doc_title);
+                format_bar.append(&prev_btn);
+                format_bar.append(&next_btn);
+            }
 
-                            let nav = gtk::ListBox::new();
-                            nav.add_css_class("navigation-sidebar");
-                            nav.append(
-                                &gtk::Label::builder()
-                                    .label("Open a .pdf file via Ctrl+O")
-                                    .xalign(0.0)
-                                    .margin_top(8)
-                                    .margin_bottom(8)
-                                    .margin_start(10)
-                                    .margin_end(10)
-                                    .build(),
-                            );
-                            left_split.set_sidebar(Some(&nav));
+            match meta.kind {
+                CraftAppKind::LibPDF => {
+                    tab.content_stack.set_visible_child_name("canvas");
+                    if tab.loaded_pdf.borrow().is_some() {
+                        rebuild_pdf_sidebar(tab);
+                        let cur = tab
+                            .loaded_pdf
+                            .borrow()
+                            .as_ref()
+                            .map(|p| p.current_page)
+                            .unwrap_or(0);
+                        render_pdf_page_ui(tab, cur);
+                    } else {
+                        window_title.set_title(meta.doc_title);
+                        window_title.set_subtitle(meta.subtitle);
+                        tab.tab_page.set_title(meta.doc_title);
 
-                            let group = adw::PreferencesGroup::builder()
-                                .title("LibPDF Inspector")
-                                .margin_top(12)
-                                .margin_bottom(12)
-                                .margin_start(12)
-                                .margin_end(12)
-                                .build();
-                            group.add(
-                                &adw::ActionRow::builder()
-                                    .title("Engine")
-                                    .subtitle("hayro 0.7 (CPU RGBA)")
-                                    .build(),
-                            );
-                            group.add(
-                                &adw::ActionRow::builder()
-                                    .title("Status")
-                                    .subtitle("Ready to open .pdf")
-                                    .build(),
-                            );
-                            right_split.set_sidebar(Some(&group));
+                        let nav = gtk::ListBox::new();
+                        nav.add_css_class("navigation-sidebar");
+                        nav.append(
+                            &gtk::Label::builder()
+                                .label("Open a .pdf file via Ctrl+O")
+                                .xalign(0.0)
+                                .margin_top(8)
+                                .margin_bottom(8)
+                                .margin_start(10)
+                                .margin_end(10)
+                                .build(),
+                        );
+                        left_split.set_sidebar(Some(&nav));
 
-                            let rgba = render_preview_rgba8(680, 860, meta.accent_rgb);
-                            let _ = canvas.set_rgba8(680, 860, rgba);
+                        let group = adw::PreferencesGroup::builder()
+                            .title("LibPDF Inspector")
+                            .margin_top(12)
+                            .margin_bottom(12)
+                            .margin_start(12)
+                            .margin_end(12)
+                            .build();
+                        group.add(
+                            &adw::ActionRow::builder()
+                                .title("Engine")
+                                .subtitle("hayro 0.7 (CPU RGBA)")
+                                .build(),
+                        );
+                        group.add(
+                            &adw::ActionRow::builder()
+                                .title("Status")
+                                .subtitle("Ready to open .pdf")
+                                .build(),
+                        );
+                        right_split.set_sidebar(Some(&group));
+
+                        let rgba = render_preview_rgba8(680, 860, meta.accent_rgb);
+                        let _ = tab.canvas.set_rgba8(680, 860, rgba);
+                    }
+                }
+                CraftAppKind::LibWord => {
+                    let title = tab.word_state.doc_title.borrow().clone();
+                    window_title.set_title(&title);
+                    window_title.set_subtitle(meta.subtitle);
+                    tab.tab_page.set_title(&title);
+                    tab.content_stack.set_visible_child_name("word");
+                    left_split.set_sidebar(Some(&tab.word_state.build_sidebar()));
+                    right_split.set_sidebar(Some(&tab.word_state.build_inspector()));
+                }
+                CraftAppKind::LibGrid => {
+                    let title = tab.grid_state.doc.borrow().title.clone();
+                    window_title.set_title(&title);
+                    window_title.set_subtitle(meta.subtitle);
+                    tab.tab_page.set_title(&title);
+                    tab.content_stack.set_visible_child_name("grid");
+                    left_split.set_sidebar(Some(&tab.grid_state.build_sidebar()));
+                    right_split.set_sidebar(Some(&tab.grid_state.build_inspector()));
+                }
+                CraftAppKind::LibFig => {
+                    tab.content_stack.set_visible_child_name("canvas");
+                    render_fig_ui(tab);
+                }
+            }
+        })
+    };
+
+    let create_tab: Rc<dyn Fn(usize) -> Rc<TabSession>> = {
+        let tab_view = shell.tab_view.clone();
+        let tabs = Rc::clone(&tabs);
+        let left_split = shell.left_split.clone();
+        let right_split = shell.right_split.clone();
+        let is_selected_tab = Rc::clone(&is_selected_tab);
+
+        Rc::new(move |initial_app_idx: usize| {
+            let canvas = TextureCanvas::new("LibCraft Engine Canvas");
+            let content_stack = gtk::Stack::new();
+            content_stack.add_named(canvas.widget(), Some("canvas"));
+
+            let tab_page = tab_view.append(&content_stack);
+            tab_page.set_title(APPS[initial_app_idx].doc_title);
+
+            let tab_weak: Rc<RefCell<Option<Rc<TabSession>>>> = Rc::new(RefCell::new(None));
+
+            let word_state = WordViewState::new({
+                let tab_weak = Rc::clone(&tab_weak);
+                let left_split = left_split.clone();
+                let right_split = right_split.clone();
+                let is_selected_tab = Rc::clone(&is_selected_tab);
+                Rc::new(move || {
+                    if let Some(t) = tab_weak.borrow().as_ref() {
+                        if APPS[t.active_idx.get()].kind == CraftAppKind::LibWord
+                            && is_selected_tab(t)
+                        {
+                            left_split.set_sidebar(Some(&t.word_state.build_sidebar()));
+                            right_split.set_sidebar(Some(&t.word_state.build_inspector()));
                         }
                     }
-                    CraftAppKind::LibWord => {
-                        let title = word_state.doc_title.borrow().clone();
-                        window_title.set_title(&title);
-                        window_title.set_subtitle(meta.subtitle);
-                        tab_page.set_title(&title);
-                        content_stack.set_visible_child_name("word");
-                        left_split.set_sidebar(Some(&word_state.build_sidebar()));
-                        right_split.set_sidebar(Some(&word_state.build_inspector()));
-                    }
-                    CraftAppKind::LibGrid => {
-                        let title = grid_state.doc.borrow().title.clone();
-                        window_title.set_title(&title);
-                        window_title.set_subtitle(meta.subtitle);
-                        tab_page.set_title(&title);
-                        content_stack.set_visible_child_name("grid");
-                        left_split.set_sidebar(Some(&grid_state.build_sidebar()));
-                        right_split.set_sidebar(Some(&grid_state.build_inspector()));
-                    }
-                    CraftAppKind::LibFig => {
-                        content_stack.set_visible_child_name("canvas");
-                        rebuild_fig_sidebar();
-                        render_fig_ui();
-                    }
-                }
-            })
-        };
-
-        rebuild_app_view(0);
-
-        {
-            let active_idx = Rc::clone(&active_idx);
-            let rebuild_app_view = Rc::clone(&rebuild_app_view);
-            switcher.connect_selected_notify(move |dd| {
-                let idx = (dd.selected() as usize).min(APPS.len() - 1);
-                active_idx.set(idx);
-                rebuild_app_view(idx);
+                })
             });
-        }
+            content_stack.add_named(&word_state.root, Some("word"));
 
-        let win = shell.window.clone();
-        let add_action = |name: &str, cb: Box<dyn Fn()>| {
-            let act = gtk::gio::SimpleAction::new(name, None);
-            act.connect_activate(move |_, _| cb());
-            win.add_action(&act);
-        };
+            let grid_state = GridViewState::new({
+                let tab_weak = Rc::clone(&tab_weak);
+                let left_split = left_split.clone();
+                let right_split = right_split.clone();
+                let is_selected_tab = Rc::clone(&is_selected_tab);
+                Rc::new(move || {
+                    if let Some(t) = tab_weak.borrow().as_ref() {
+                        if APPS[t.active_idx.get()].kind == CraftAppKind::LibGrid
+                            && is_selected_tab(t)
+                        {
+                            left_split.set_sidebar(Some(&t.grid_state.build_sidebar()));
+                            right_split.set_sidebar(Some(&t.grid_state.build_inspector()));
+                        }
+                    }
+                })
+            });
+            content_stack.add_named(&grid_state.root, Some("grid"));
 
-        {
-            let open_cb = Rc::clone(&open_active_action);
-            add_action("file-open", Box::new(move || open_cb()));
-        }
-        {
-            let save_cb = Rc::clone(&save_active_action);
-            add_action("file-save", Box::new(move || save_cb()));
-        }
-        {
-            let win_c = win.clone();
-            add_action(
-                "preferences",
-                Box::new(move || present_preferences_dialog(&win_c, "LibCraft")),
-            );
-        }
-        {
-            let win_c = win.clone();
-            add_action(
-                "about",
-                Box::new(move || {
-                    present_about_dialog(
-                        &win_c,
-                        "LibCraft Suite (Fedora)",
-                        APP_ID,
-                        env!("CARGO_PKG_VERSION"),
-                        "Native GTK 4.14+ and libadwaita 1.5+ suite with hayro PDF, OOXML .docx, Calc .xlsx/.csv, and tiny-skia .figcraft.",
-                    );
-                }),
-            );
-        }
-        {
-            let win_c = win.clone();
-            let active_idx = Rc::clone(&active_idx);
-            let run_command = Rc::clone(&run_command);
-            add_action(
-                "command-palette",
-                Box::new(move || {
-                    let meta = APPS[active_idx.get()];
-                    let cmds: Vec<CommandEntry> = commands_for(meta.kind)
-                        .into_iter()
-                        .map(|c| CommandEntry::new(c.id, c.title, c.category, None))
-                        .collect();
-                    let run_command = Rc::clone(&run_command);
-                    present_command_palette(&win_c, cmds, move |id| {
-                        run_command(&id);
-                    });
-                }),
-            );
-        }
-        {
-            let left = shell.left_split.clone();
-            add_action(
-                "toggle-left-sidebar",
-                Box::new(move || left.set_show_sidebar(!left.shows_sidebar())),
-            );
-        }
-        {
-            let right = shell.right_split.clone();
-            add_action(
-                "toggle-right-sidebar",
-                Box::new(move || right.set_show_sidebar(!right.shows_sidebar())),
-            );
-        }
-        {
-            let run_command = Rc::clone(&run_command);
-            add_action("zoom-in", Box::new(move || run_command("view.zoomIn")));
-        }
-        {
-            let run_command = Rc::clone(&run_command);
-            add_action("zoom-out", Box::new(move || run_command("view.zoomOut")));
-        }
-        {
-            let run_command = Rc::clone(&run_command);
-            add_action(
-                "zoom-reset",
-                Box::new(move || run_command("view.zoomReset")),
-            );
-        }
+            let tab = Rc::new(TabSession {
+                active_idx: Cell::new(initial_app_idx),
+                loaded_pdf: RefCell::new(None),
+                word_state,
+                grid_state,
+                fig_state: FigViewState::new(),
+                canvas,
+                content_stack,
+                tab_page: tab_page.clone(),
+            });
+            *tab_weak.borrow_mut() = Some(Rc::clone(&tab));
+            tabs.borrow_mut().push(Rc::clone(&tab));
+            tab_view.set_selected_page(&tab_page);
+            tab
+        })
+    };
 
-        let quit_act = gtk::gio::SimpleAction::new("quit", None);
-        let app_c = app.clone();
-        quit_act.connect_activate(move |_, _| app_c.quit());
-        app.add_action(&quit_act);
+    let first_tab = create_tab(0);
+    rebuild_tab_view(&first_tab);
 
-        app.set_accels_for_action("app.quit", &["<Primary>q"]);
-        app.set_accels_for_action("win.file-open", &["<Primary>o"]);
-        app.set_accels_for_action("win.file-save", &["<Primary>s"]);
-        app.set_accels_for_action("win.command-palette", &["<Primary>k"]);
-        app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
-        app.set_accels_for_action("win.toggle-left-sidebar", &["F9"]);
+    {
+        let current_tab = Rc::clone(&current_tab);
+        let rebuild_tab_view = Rc::clone(&rebuild_tab_view);
+        let syncing_switcher = Rc::clone(&syncing_switcher);
+        let switcher_c = switcher.clone();
+        shell.tab_view.connect_selected_page_notify(move |_| {
+            if let Some(tab) = current_tab() {
+                syncing_switcher.set(true);
+                switcher_c.set_selected(tab.active_idx.get() as u32);
+                syncing_switcher.set(false);
+                rebuild_tab_view(&tab);
+            }
+        });
+    }
 
-        let open_external_path: Rc<dyn Fn(&std::path::Path)> = {
-            let switcher = switcher.clone();
-            let toast_overlay = shell.toast_overlay.clone();
-            let open_path_for_kind = Rc::clone(&open_path_for_kind);
-            Rc::new(move |path: &std::path::Path| {
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let target_idx = match ext.as_str() {
-                    "pdf" => Some(0_usize),
-                    "docx" => Some(1_usize),
-                    "xlsx" | "csv" => Some(2_usize),
-                    "figcraft" => Some(3_usize),
-                    _ => None,
-                };
-                if let Some(idx) = target_idx {
-                    switcher.set_selected(idx as u32);
-                    open_path_for_kind(APPS[idx].kind, path);
-                } else {
-                    toast_overlay.add_toast(adw::Toast::new(&format!(
-                        "Unsupported file type: {}",
-                        path.display()
-                    )));
-                }
-            })
-        };
+    {
+        let tabs = Rc::clone(&tabs);
+        shell.tab_view.connect_close_page(move |_, page| {
+            let mut guard = tabs.borrow_mut();
+            if guard.len() <= 1 {
+                return gtk::glib::Propagation::Stop;
+            }
+            guard.retain(|t| t.tab_page != *page);
+            gtk::glib::Propagation::Proceed
+        });
+    }
 
-        (shell.window, open_external_path)
+    {
+        let current_tab = Rc::clone(&current_tab);
+        let rebuild_tab_view = Rc::clone(&rebuild_tab_view);
+        let syncing_switcher = Rc::clone(&syncing_switcher);
+        switcher.connect_selected_notify(move |dd| {
+            if syncing_switcher.get() {
+                return;
+            }
+            let idx = (dd.selected() as usize).min(APPS.len() - 1);
+            if let Some(tab) = current_tab() {
+                tab.active_idx.set(idx);
+                rebuild_tab_view(&tab);
+            }
+        });
+    }
+
+    let win = shell.window.clone();
+    let add_action = |name: &str, cb: Box<dyn Fn()>| {
+        let act = gtk::gio::SimpleAction::new(name, None);
+        act.connect_activate(move |_, _| cb());
+        win.add_action(&act);
+    };
+
+    {
+        let create_tab = Rc::clone(&create_tab);
+        let rebuild_tab_view = Rc::clone(&rebuild_tab_view);
+        let switcher = switcher.clone();
+        add_action(
+            "file-new",
+            Box::new(move || {
+                let idx = (switcher.selected() as usize).min(APPS.len() - 1);
+                let tab = create_tab(idx);
+                rebuild_tab_view(&tab);
+            }),
+        );
+    }
+    {
+        let open_cb = Rc::clone(&open_active_action);
+        add_action("file-open", Box::new(move || open_cb()));
+    }
+    {
+        let save_cb = Rc::clone(&save_active_action);
+        add_action("file-save", Box::new(move || save_cb()));
+    }
+    {
+        let export_cb = Rc::clone(&export_pdf_action);
+        add_action("file-export-pdf", Box::new(move || export_cb()));
+    }
+    {
+        let win_c = win.clone();
+        add_action(
+            "preferences",
+            Box::new(move || present_preferences_dialog(&win_c, "LibCraft")),
+        );
+    }
+    {
+        let win_c = win.clone();
+        add_action(
+            "about",
+            Box::new(move || {
+                present_about_dialog(
+                    &win_c,
+                    "LibCraft Suite (Fedora)",
+                    APP_ID,
+                    env!("CARGO_PKG_VERSION"),
+                    "Native GTK 4.14+ and libadwaita 1.5+ multi-tab suite with hayro PDF, OOXML .docx + PDF export, Calc .xlsx/.csv, and tiny-skia .figcraft.",
+                );
+            }),
+        );
+    }
+    {
+        let win_c = win.clone();
+        let current_tab = Rc::clone(&current_tab);
+        let run_command = Rc::clone(&run_command);
+        add_action(
+            "command-palette",
+            Box::new(move || {
+                let idx = current_tab().map(|t| t.active_idx.get()).unwrap_or(0);
+                let meta = APPS[idx];
+                let cmds: Vec<CommandEntry> = commands_for(meta.kind)
+                    .into_iter()
+                    .map(|c| CommandEntry::new(c.id, c.title, c.category, None))
+                    .collect();
+                let run_command = Rc::clone(&run_command);
+                present_command_palette(&win_c, cmds, move |id| {
+                    run_command(&id);
+                });
+            }),
+        );
+    }
+    {
+        let left = shell.left_split.clone();
+        add_action(
+            "toggle-left-sidebar",
+            Box::new(move || left.set_show_sidebar(!left.shows_sidebar())),
+        );
+    }
+    {
+        let right = shell.right_split.clone();
+        add_action(
+            "toggle-right-sidebar",
+            Box::new(move || right.set_show_sidebar(!right.shows_sidebar())),
+        );
+    }
+    {
+        let run_command = Rc::clone(&run_command);
+        add_action("zoom-in", Box::new(move || run_command("view.zoomIn")));
+    }
+    {
+        let run_command = Rc::clone(&run_command);
+        add_action("zoom-out", Box::new(move || run_command("view.zoomOut")));
+    }
+    {
+        let run_command = Rc::clone(&run_command);
+        add_action(
+            "zoom-reset",
+            Box::new(move || run_command("view.zoomReset")),
+        );
+    }
+
+    let quit_act = gtk::gio::SimpleAction::new("quit", None);
+    let app_c = app.clone();
+    quit_act.connect_activate(move |_, _| app_c.quit());
+    app.add_action(&quit_act);
+
+    app.set_accels_for_action("app.quit", &["<Primary>q"]);
+    app.set_accels_for_action("win.file-new", &["<Primary>n", "<Primary>t"]);
+    app.set_accels_for_action("win.file-open", &["<Primary>o"]);
+    app.set_accels_for_action("win.file-save", &["<Primary>s"]);
+    app.set_accels_for_action("win.command-palette", &["<Primary>k"]);
+    app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
+    app.set_accels_for_action("win.toggle-left-sidebar", &["F9"]);
+
+    let open_external_path: Rc<dyn Fn(&std::path::Path)> = {
+        let create_tab = Rc::clone(&create_tab);
+        let rebuild_tab_view = Rc::clone(&rebuild_tab_view);
+        let open_path_for_tab = Rc::clone(&open_path_for_tab);
+        let toast_overlay = shell.toast_overlay.clone();
+        let syncing_switcher = Rc::clone(&syncing_switcher);
+        let switcher = switcher.clone();
+
+        Rc::new(move |path: &std::path::Path| {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let target_idx = match ext.as_str() {
+                "pdf" => Some(0_usize),
+                "docx" => Some(1_usize),
+                "xlsx" | "csv" => Some(2_usize),
+                "figcraft" => Some(3_usize),
+                _ => None,
+            };
+            if let Some(idx) = target_idx {
+                let tab = create_tab(idx);
+                syncing_switcher.set(true);
+                switcher.set_selected(idx as u32);
+                syncing_switcher.set(false);
+                rebuild_tab_view(&tab);
+                open_path_for_tab(&tab, APPS[idx].kind, path);
+            } else {
+                toast_overlay.add_toast(adw::Toast::new(&format!(
+                    "Unsupported file type: {}",
+                    path.display()
+                )));
+            }
+        })
+    };
+
+    (shell.window, open_external_path)
 }

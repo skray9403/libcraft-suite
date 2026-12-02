@@ -70,6 +70,37 @@ impl FigViewState {
         std::fs::write(path, png_bytes).map_err(|e| format!("Write PNG failed: {e}"))
     }
 
+    pub fn nudge_selected(&self, dx: f32, dy: f32, dw: f32, dh: f32, dr: f32) {
+        let Some(idx) = self.selected_idx.get() else {
+            return;
+        };
+        let mut scene = self.scene.borrow_mut();
+        if let Some(node) = scene.nodes.get_mut(idx) {
+            node.x = (node.x + dx).max(0.0);
+            node.y = (node.y + dy).max(0.0);
+            node.width = (node.width + dw).max(16.0);
+            node.height = (node.height + dh).max(16.0);
+            node.corner_radius = (node.corner_radius + dr).max(0.0);
+        }
+    }
+
+    pub fn add_sample_rect(&self) {
+        let mut scene = self.scene.borrow_mut();
+        let n = scene.nodes.len() + 1;
+        scene.nodes.push(libcraft_core::fig::FigNode {
+            id: format!("n_{n}"),
+            name: format!("Layer {n}"),
+            kind: "RECTANGLE".into(),
+            x: 40.0 + ((n as f32 * 16.0) % 120.0),
+            y: 120.0 + ((n as f32 * 24.0) % 240.0),
+            width: 140.0,
+            height: 64.0,
+            fill_hex: "#E8DEF8".into(),
+            corner_radius: 12.0,
+        });
+        self.selected_idx.set(Some(scene.nodes.len() - 1));
+    }
+
     pub fn build_sidebar(&self, on_select: Rc<dyn Fn()>) -> gtk::ScrolledWindow {
         let scene = self.scene.borrow();
         let nav = gtk::ListBox::new();
@@ -122,7 +153,7 @@ impl FigViewState {
         gtk::ScrolledWindow::builder().vexpand(true).child(&nav).build()
     }
 
-    pub fn build_inspector(&self, upload_ms: Option<f64>) -> adw::PreferencesGroup {
+    pub fn build_inspector(&self, upload_ms: Option<f64>, on_change: Rc<dyn Fn()>) -> adw::PreferencesGroup {
         let scene = self.scene.borrow();
         let group = adw::PreferencesGroup::builder()
             .title("LibFig Inspector")
@@ -131,6 +162,18 @@ impl FigViewState {
             .margin_start(12)
             .margin_end(12)
             .build();
+
+        let add_btn = gtk::Button::with_label("+ Layer");
+        add_btn.add_css_class("flat");
+        {
+            let fig = self.clone();
+            let on_change = Rc::clone(&on_change);
+            add_btn.connect_clicked(move |_| {
+                fig.add_sample_rect();
+                on_change();
+            });
+        }
+        group.set_header_suffix(Some(&add_btn));
 
         group.add(
             &adw::ActionRow::builder()
@@ -166,21 +209,53 @@ impl FigViewState {
                         .subtitle(format!("{} ({})", node.name, node.kind))
                         .build(),
                 );
-                group.add(
-                    &adw::ActionRow::builder()
-                        .title("Bounds")
-                        .subtitle(format!(
-                            "x:{:.0} y:{:.0} · {:.0}×{:.0}",
-                            node.x, node.y, node.width, node.height
-                        ))
-                        .build(),
-                );
-                group.add(
-                    &adw::ActionRow::builder()
-                        .title("Fill &amp; Radius")
-                        .subtitle(format!("{} · r={:.0}px", node.fill_hex, node.corner_radius))
-                        .build(),
-                );
+
+                let bounds_row = adw::ActionRow::builder()
+                    .title("Bounds")
+                    .subtitle(format!(
+                        "x:{:.0} y:{:.0} · {:.0}×{:.0}",
+                        node.x, node.y, node.width, node.height
+                    ))
+                    .build();
+                let nudge_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                for (lbl, dx, dy, dw, dh) in [
+                    ("←", -10.0, 0.0, 0.0, 0.0),
+                    ("→", 10.0, 0.0, 0.0, 0.0),
+                    ("↑", 0.0, -10.0, 0.0, 0.0),
+                    ("↓", 0.0, 10.0, 0.0, 0.0),
+                    ("+W", 0.0, 0.0, 16.0, 0.0),
+                ] {
+                    let b = gtk::Button::with_label(lbl);
+                    b.add_css_class("flat");
+                    let fig = self.clone();
+                    let on_change = Rc::clone(&on_change);
+                    b.connect_clicked(move |_| {
+                        fig.nudge_selected(dx, dy, dw, dh, 0.0);
+                        on_change();
+                    });
+                    nudge_box.append(&b);
+                }
+                bounds_row.add_suffix(&nudge_box);
+                group.add(&bounds_row);
+
+                let fill_row = adw::ActionRow::builder()
+                    .title("Fill &amp; Radius")
+                    .subtitle(format!("{} · r={:.0}px", node.fill_hex, node.corner_radius))
+                    .build();
+                let rad_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                for (lbl, dr) in [("-R", -4.0), ("+R", 4.0)] {
+                    let b = gtk::Button::with_label(lbl);
+                    b.add_css_class("flat");
+                    let fig = self.clone();
+                    let on_change = Rc::clone(&on_change);
+                    b.connect_clicked(move |_| {
+                        fig.nudge_selected(0.0, 0.0, 0.0, 0.0, dr);
+                        on_change();
+                    });
+                    rad_box.append(&b);
+                }
+                fill_row.add_suffix(&rad_box);
+                group.add(&fill_row);
             }
         }
 

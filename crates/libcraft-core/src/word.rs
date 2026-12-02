@@ -340,6 +340,124 @@ impl WordDocument {
         serde_json::to_string(self).map_err(|e| e.to_string())
     }
 
+    /// Exports the document to a multi-page PDF 1.4 byte stream using standard Type1 Helvetica fonts.
+    pub fn to_pdf_bytes(&self) -> Result<Vec<u8>, String> {
+        const PAGE_W: f32 = 595.0;
+        const PAGE_H: f32 = 842.0;
+        const MARGIN_X: f32 = 56.0;
+        const TOP_Y: f32 = 786.0;
+        const BOTTOM_Y: f32 = 56.0;
+
+        let mut pages: Vec<String> = vec![String::new()];
+        let mut y = TOP_Y;
+
+        for para in &self.paragraphs {
+            let (font_size, is_heading_bold, extra_gap) = match para.style {
+                ParagraphStyle::Title => (22.0_f32, true, 10.0_f32),
+                ParagraphStyle::Heading1 => (16.0, true, 8.0),
+                ParagraphStyle::Heading2 => (13.0, true, 6.0),
+                ParagraphStyle::Heading3 => (11.5, true, 4.0),
+                ParagraphStyle::ListBullet | ParagraphStyle::Normal => (11.0, false, 4.0),
+            };
+            let line_height = font_size * 1.42;
+            let max_chars = ((PAGE_W - 2.0 * MARGIN_X) / (font_size * 0.52)).max(20.0) as usize;
+            let first_bold = is_heading_bold || para.runs.first().is_some_and(|r| r.bold);
+            let first_italic = !is_heading_bold && para.runs.first().is_some_and(|r| r.italic);
+            let font_name = if first_bold {
+                "/F2"
+            } else if first_italic {
+                "/F3"
+            } else {
+                "/F1"
+            };
+
+            let mut text = if para.style == ParagraphStyle::ListBullet {
+                String::from("- ")
+            } else {
+                String::new()
+            };
+            text.push_str(&para.plain_text());
+
+            let wrapped = wrap_pdf_lines(&text, max_chars);
+            for line in wrapped {
+                if y - line_height < BOTTOM_Y {
+                    pages.push(String::new());
+                    y = TOP_Y;
+                }
+                let escaped = escape_pdf_text(&line);
+                if let Some(cur_stream) = pages.last_mut() {
+                    cur_stream.push_str(&format!(
+                        "BT {font_name} {font_size:.1} Tf {MARGIN_X:.1} {y:.1} Td ({escaped}) Tj ET\n"
+                    ));
+                }
+                y -= line_height;
+            }
+            y -= extra_gap;
+        }
+
+        // Build PDF objects:
+        // 1: Catalog, 2: Pages, 3: F1 (Helvetica), 4: F2 (Helvetica-Bold), 5: F3 (Helvetica-Oblique)
+        // Then per page: (Page obj, Content stream obj)
+        let mut objects: Vec<Vec<u8>> = Vec::new();
+        let page_count = pages.len();
+        let mut page_ids = Vec::with_capacity(page_count);
+        for i in 0..page_count {
+            page_ids.push(6 + i * 2);
+        }
+
+        objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+        let kids: Vec<String> = page_ids.iter().map(|id| format!("{id} 0 R")).collect();
+        objects.push(
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                page_count
+            )
+            .into_bytes(),
+        );
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_vec());
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>".to_vec());
+
+        for (i, stream) in pages.iter().enumerate() {
+            let content_id = 6 + i * 2 + 1;
+            let page_obj = format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_W:.0} {PAGE_H:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {content_id} 0 R >>"
+            );
+            objects.push(page_obj.into_bytes());
+
+            let mut content_obj = format!("<< /Length {} >>\nstream\n", stream.len()).into_bytes();
+            content_obj.extend_from_slice(stream.as_bytes());
+            content_obj.extend_from_slice(b"endstream");
+            objects.push(content_obj);
+        }
+
+        let mut pdf = Vec::from(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".as_slice());
+        let mut offsets = Vec::with_capacity(objects.len() + 1);
+        offsets.push(0_usize);
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+
+        let xref_offset = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for off in offsets.iter().skip(1) {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        Ok(pdf)
+    }
+
     fn render_document_xml(&self) -> String {
         let mut out = String::from(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -688,4 +806,51 @@ mod tests {
         assert!(reparsed.paragraphs[0].runs.iter().any(|r| r.italic && r.text == "italic"));
         assert!(reparsed.paragraphs[0].runs.iter().any(|r| r.underline && r.text == "under"));
     }
+
+    #[test]
+    fn pdf_export_parses_in_hayro() {
+        let doc = WordDocument::sample();
+        let pdf_bytes = doc.to_pdf_bytes().expect("export pdf");
+        let pdf = crate::pdf::PdfDocument::open_bytes(pdf_bytes).expect("parse exported pdf");
+        assert!(pdf.page_count() >= 1);
+    }
+}
+
+fn wrap_pdf_lines(text: &str, max_chars: usize) -> Vec<String> {
+    if text.trim().is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else if current.len() + 1 + word.len() <= max_chars {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn escape_pdf_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '•' => out.push('-'),
+            '–' | '—' => out.push('-'),
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            _ => out.push(' '),
+        }
+    }
+    out
 }
