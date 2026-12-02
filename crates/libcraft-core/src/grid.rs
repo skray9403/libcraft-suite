@@ -10,9 +10,19 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GridSheet {
+    pub name: String,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GridDocument {
     pub title: String,
     pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub sheets: Vec<GridSheet>,
+    #[serde(default)]
+    pub active_sheet: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -26,17 +36,62 @@ pub struct EvaluatedGrid {
 
 impl GridDocument {
     pub fn sample() -> Self {
+        let budget_rows = vec![
+            vec!["Category".into(), "Owner".into(), "Budget".into(), "Status".into()],
+            vec!["Cloud CI".into(), "Infra".into(), "1200".into(), "On Track".into()],
+            vec!["Design Ops".into(), "Studio".into(), "2400".into(), "Active".into()],
+            vec!["Mobile QA".into(), "Android".into(), "900".into(), "Active".into()],
+            vec!["Total".into(), "All".into(), "=SUM(C2:C4)".into(), "Under Budget".into()],
+            vec!["Average".into(), "Per Team".into(), "=AVERAGE(C2:C4)".into(), "Target".into()],
+        ];
+        let summary_rows = vec![
+            vec!["Metric".into(), "Q4".into(), "Target".into(), "Notes".into()],
+            vec!["Teams".into(), "3".into(), "3".into(), "On track".into()],
+            vec!["Cap".into(), "5000".into(), "5000".into(), "USD".into()],
+        ];
         Self {
             title: "Q4_Budget_2026.xlsx".into(),
-            rows: vec![
-                vec!["Category".into(), "Owner".into(), "Budget".into(), "Status".into()],
-                vec!["Cloud CI".into(), "Infra".into(), "1200".into(), "On Track".into()],
-                vec!["Design Ops".into(), "Studio".into(), "2400".into(), "Active".into()],
-                vec!["Mobile QA".into(), "Android".into(), "900".into(), "Active".into()],
-                vec!["Total".into(), "All".into(), "=SUM(C2:C4)".into(), "Under Budget".into()],
-                vec!["Average".into(), "Per Team".into(), "=AVERAGE(C2:C4)".into(), "Target".into()],
+            rows: budget_rows.clone(),
+            sheets: vec![
+                GridSheet { name: "Q4 Budget".into(), rows: budget_rows },
+                GridSheet { name: "Summary".into(), rows: summary_rows },
             ],
+            active_sheet: 0,
         }
+    }
+
+    pub fn sync_active_sheet(&mut self) {
+        if self.sheets.is_empty() {
+            self.sheets.push(GridSheet {
+                name: "Sheet1".into(),
+                rows: self.rows.clone(),
+            });
+            self.active_sheet = 0;
+        } else {
+            let idx = self.active_sheet.min(self.sheets.len() - 1);
+            self.active_sheet = idx;
+            self.sheets[idx].rows = self.rows.clone();
+        }
+    }
+
+    pub fn switch_sheet(&mut self, idx: usize) {
+        self.sync_active_sheet();
+        if idx < self.sheets.len() {
+            self.active_sheet = idx;
+            self.rows = self.sheets[idx].rows.clone();
+            self.normalize();
+        }
+    }
+
+    pub fn add_sheet(&mut self, name: impl Into<String>) -> usize {
+        self.sync_active_sheet();
+        let idx = self.sheets.len();
+        self.sheets.push(GridSheet {
+            name: name.into(),
+            rows: vec![vec![String::new(); 4]; 4],
+        });
+        self.switch_sheet(idx);
+        idx
     }
 
     pub fn normalize(&mut self) {
@@ -83,7 +138,12 @@ impl GridDocument {
         }
         let mut doc = Self {
             title: title.into(),
-            rows,
+            rows: rows.clone(),
+            sheets: vec![GridSheet {
+                name: "Sheet1".into(),
+                rows,
+            }],
+            active_sheet: 0,
         };
         doc.normalize();
         doc
@@ -101,47 +161,85 @@ impl GridDocument {
             Vec::new()
         };
 
-        let mut sheet_xml = String::new();
-        {
-            let mut sheet = archive
-                .by_name("xl/worksheets/sheet1.xml")
-                .map_err(|_| "Missing xl/worksheets/sheet1.xml".to_string())?;
-            sheet
+        let sheet_names = if let Ok(mut wb) = archive.by_name("xl/workbook.xml") {
+            let mut xml = String::new();
+            let _ = wb.read_to_string(&mut xml);
+            parse_workbook_sheet_names(&xml)
+        } else {
+            Vec::new()
+        };
+
+        let mut sheets = Vec::new();
+        for idx in 1..=16_usize {
+            let path = format!("xl/worksheets/sheet{idx}.xml");
+            let Ok(mut sheet_file) = archive.by_name(&path) else {
+                break;
+            };
+            let mut sheet_xml = String::new();
+            sheet_file
                 .read_to_string(&mut sheet_xml)
-                .map_err(|e| format!("Failed reading sheet1.xml: {e}"))?;
+                .map_err(|e| format!("Failed reading {path}: {e}"))?;
+            let rows = parse_sheet_xml(&sheet_xml, &shared_strings)?;
+            let name = sheet_names
+                .get(idx - 1)
+                .cloned()
+                .unwrap_or_else(|| format!("Sheet{idx}"));
+            sheets.push(GridSheet { name, rows });
         }
 
-        let rows = parse_sheet_xml(&sheet_xml, &shared_strings)?;
+        if sheets.is_empty() {
+            return Err("Missing xl/worksheets/sheet1.xml".to_string());
+        }
+
+        let rows = sheets[0].rows.clone();
         let mut doc = Self {
             title: title.into(),
             rows,
+            sheets,
+            active_sheet: 0,
         };
         doc.normalize();
         Ok(doc)
     }
 
     pub fn to_xlsx_bytes(&self) -> Result<Vec<u8>, String> {
-        let eval = self.evaluate();
+        let mut copy = self.clone();
+        copy.sync_active_sheet();
+
         let mut buf = Cursor::new(Vec::new());
         {
             let mut zip = ZipWriter::new(&mut buf);
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
             zip.start_file("[Content_Types].xml", opts).map_err(|e| e.to_string())?;
-            zip.write_all(XLSX_CONTENT_TYPES.as_bytes()).map_err(|e| e.to_string())?;
+            zip.write_all(render_content_types(copy.sheets.len()).as_bytes())
+                .map_err(|e| e.to_string())?;
 
             zip.start_file("_rels/.rels", opts).map_err(|e| e.to_string())?;
             zip.write_all(XLSX_ROOT_RELS.as_bytes()).map_err(|e| e.to_string())?;
 
             zip.start_file("xl/workbook.xml", opts).map_err(|e| e.to_string())?;
-            zip.write_all(XLSX_WORKBOOK.as_bytes()).map_err(|e| e.to_string())?;
+            zip.write_all(render_workbook_xml(&copy.sheets).as_bytes())
+                .map_err(|e| e.to_string())?;
 
             zip.start_file("xl/_rels/workbook.xml.rels", opts).map_err(|e| e.to_string())?;
-            zip.write_all(XLSX_WORKBOOK_RELS.as_bytes()).map_err(|e| e.to_string())?;
+            zip.write_all(render_workbook_rels(copy.sheets.len()).as_bytes())
+                .map_err(|e| e.to_string())?;
 
-            zip.start_file("xl/worksheets/sheet1.xml", opts).map_err(|e| e.to_string())?;
-            let sheet_xml = render_sheet_xml(&eval.rows, &eval.evaluated);
-            zip.write_all(sheet_xml.as_bytes()).map_err(|e| e.to_string())?;
+            for (i, sheet) in copy.sheets.iter().enumerate() {
+                let mut temp = GridDocument {
+                    title: copy.title.clone(),
+                    rows: sheet.rows.clone(),
+                    sheets: Vec::new(),
+                    active_sheet: 0,
+                };
+                temp.normalize();
+                let eval = temp.evaluate();
+                let path = format!("xl/worksheets/sheet{}.xml", i + 1);
+                zip.start_file(path, opts).map_err(|e| e.to_string())?;
+                let sheet_xml = render_sheet_xml(&eval.rows, &eval.evaluated);
+                zip.write_all(sheet_xml.as_bytes()).map_err(|e| e.to_string())?;
+            }
 
             zip.finish().map_err(|e| e.to_string())?;
         }
@@ -539,32 +637,85 @@ fn render_sheet_xml(raw_rows: &[Vec<String>], eval_rows: &[Vec<String>]) -> Stri
     out
 }
 
-const XLSX_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+fn parse_workbook_sheet_names(xml: &str) -> Vec<String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut names = Vec::new();
+    let mut buf = Vec::new();
+    while let Ok(ev) = reader.read_event_into(&mut buf) {
+        match ev {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"sheet" => {
+                for a in e.attributes().flatten() {
+                    if a.key.as_ref() == b"name" {
+                        if let Ok(v) = a.unescape_value() {
+                            names.push(v.to_string());
+                        }
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    names
+}
+
+fn render_content_types(sheet_count: usize) -> String {
+    let mut out = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>
-"#;
+"#,
+    );
+    for i in 1..=sheet_count {
+        out.push_str(&format!(
+            "  <Override PartName=\"/xl/worksheets/sheet{i}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\n"
+        ));
+    }
+    out.push_str("</Types>\n");
+    out
+}
+
+fn render_workbook_xml(sheets: &[GridSheet]) -> String {
+    let mut out = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+"#,
+    );
+    for (i, s) in sheets.iter().enumerate() {
+        out.push_str(&format!(
+            "    <sheet name=\"{}\" sheetId=\"{}\" r:id=\"rId{}\"/>\n",
+            xml_escape(&s.name),
+            i + 1,
+            i + 1
+        ));
+    }
+    out.push_str("  </sheets>\n</workbook>\n");
+    out
+}
+
+fn render_workbook_rels(sheet_count: usize) -> String {
+    let mut out = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+"#,
+    );
+    for i in 1..=sheet_count {
+        out.push_str(&format!(
+            "  <Relationship Id=\"rId{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>\n"
+        ));
+    }
+    out.push_str("</Relationships>\n");
+    out
+}
 
 const XLSX_ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>
-"#;
-
-const XLSX_WORKBOOK: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="Sheet1" sheetId="1" r:id="rId1"/>
-  </sheets>
-</workbook>
-"#;
-
-const XLSX_WORKBOOK_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
 </Relationships>
 "#;
 
@@ -581,9 +732,25 @@ mod tests {
 
         let bytes = doc.to_xlsx_bytes().expect("write xlsx");
         let parsed = GridDocument::open_xlsx_bytes(&bytes, "Roundtrip.xlsx").expect("read xlsx");
+        assert_eq!(parsed.sheets.len(), 2);
+        assert_eq!(parsed.sheets[0].name, "Q4 Budget");
+        assert_eq!(parsed.sheets[1].name, "Summary");
         let eval2 = parsed.evaluate();
         assert_eq!(eval2.rows[4][2], "=SUM(C2:C4)");
         assert_eq!(eval2.evaluated[4][2], "4500");
+    }
+
+    #[test]
+    fn grid_multisheet_switch_and_add() {
+        let mut doc = GridDocument::sample();
+        let idx = doc.add_sheet("Forecast");
+        assert_eq!(idx, 2);
+        assert_eq!(doc.sheets.len(), 3);
+        doc.rows[0][0] = "Q1".into();
+        doc.switch_sheet(0);
+        assert_eq!(doc.rows[0][0], "Category");
+        doc.switch_sheet(2);
+        assert_eq!(doc.rows[0][0], "Q1");
     }
 
     #[test]

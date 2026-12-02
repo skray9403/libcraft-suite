@@ -386,6 +386,20 @@ Select any text and tap **B**, *I*, or __U__ in the Format pill, toggle Preview 
         }
     }
 
+    val exportWordPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    val bytes = NativeBridge.safeBuildPdf(wordTitle, wordField.text) ?: return@withContext false
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+                }
+                showMsg(if (ok) "Exported PDF" else "Failed to export PDF")
+            }
+        }
+    }
+
     val openGridLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -523,6 +537,7 @@ Select any text and tap **B**, *I*, or __U__ in the Format pill, toggle Preview 
                     onWordFieldChange = {},
                     onOpenDocx = {},
                     onSaveDocx = {},
+                    onExportWordPdf = {},
                     docsBold = docsBold,
                     docsItalic = docsItalic,
                     docsCenter = docsCenter,
@@ -590,6 +605,7 @@ Select any text and tap **B**, *I*, or __U__ in the Format pill, toggle Preview 
                         )
                     },
                     onSaveDocx = { saveDocxLauncher.launch(wordTitle) },
+                    onExportWordPdf = { exportWordPdfLauncher.launch(wordTitle.removeSuffix(".docx") + ".pdf") },
                     docsBold = docsBold,
                     docsItalic = docsItalic,
                     docsCenter = docsCenter,
@@ -1267,6 +1283,7 @@ private fun RootWorkspaceContent(
     onWordFieldChange: (TextFieldValue) -> Unit,
     onOpenDocx: () -> Unit,
     onSaveDocx: () -> Unit,
+    onExportWordPdf: () -> Unit,
     docsBold: Boolean,
     docsItalic: Boolean,
     docsCenter: Boolean,
@@ -1346,6 +1363,7 @@ private fun RootWorkspaceContent(
                                 FmtPillChip(if (wordPreview) "Edit" else "Rich", wordPreview, onToggleWordPreview)
                                 FmtPillChip("Open", false, onOpenDocx)
                                 FmtPillChip("Save", true, onSaveDocx)
+                                FmtPillChip("PDF", false, onExportWordPdf)
                             }
                         }
                         if (headings.isNotEmpty()) {

@@ -13,6 +13,7 @@ pub struct GridViewState {
     pub selected: Rc<Cell<(usize, usize)>>,
     ref_lbl: gtk::Label,
     fx_entry: gtk::Entry,
+    sheet_bar: gtk::Box,
     scroller: gtk::ScrolledWindow,
     on_update: Rc<dyn Fn()>,
 }
@@ -67,6 +68,12 @@ impl GridViewState {
         fx_row.append(&add_row_btn);
         root.append(&fx_row);
 
+        let sheet_bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+        root.append(&sheet_bar);
+
         let scroller = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hexpand(true)
@@ -79,6 +86,7 @@ impl GridViewState {
             selected,
             ref_lbl,
             fx_entry,
+            sheet_bar,
             scroller,
             on_update,
         };
@@ -127,6 +135,38 @@ impl GridViewState {
     }
 
     pub fn rebuild_grid(&self) {
+        while let Some(child) = self.sheet_bar.first_child() {
+            self.sheet_bar.remove(&child);
+        }
+        {
+            let mut guard = self.doc.borrow_mut();
+            guard.sync_active_sheet();
+            let active = guard.active_sheet;
+            for (idx, sheet) in guard.sheets.iter().enumerate() {
+                let btn = gtk::Button::with_label(&sheet.name);
+                btn.add_css_class(if idx == active { "suggested-action" } else { "flat" });
+                let state = self.clone();
+                btn.connect_clicked(move |_| {
+                    state.doc.borrow_mut().switch_sheet(idx);
+                    state.selected.set((0, 0));
+                    state.rebuild_grid();
+                    (state.on_update)();
+                });
+                self.sheet_bar.append(&btn);
+            }
+            let add_sheet = gtk::Button::with_label("+ Sheet");
+            add_sheet.add_css_class("flat");
+            let state = self.clone();
+            add_sheet.connect_clicked(move |_| {
+                let next_num = state.doc.borrow().sheets.len() + 1;
+                state.doc.borrow_mut().add_sheet(format!("Sheet{next_num}"));
+                state.selected.set((0, 0));
+                state.rebuild_grid();
+                (state.on_update)();
+            });
+            self.sheet_bar.append(&add_sheet);
+        }
+
         let eval = self.doc.borrow().evaluate();
         let (sel_r, sel_c) = self.selected.get();
         let sel_r = sel_r.min(eval.row_count.saturating_sub(1));
@@ -267,6 +307,14 @@ impl GridViewState {
 
     pub fn build_sidebar(&self) -> gtk::ScrolledWindow {
         let eval = self.doc.borrow().evaluate();
+        let (sheets, active) = {
+            let mut guard = self.doc.borrow_mut();
+            guard.sync_active_sheet();
+            (
+                guard.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+                guard.active_sheet,
+            )
+        };
         let formula_count = eval
             .rows
             .iter()
@@ -276,12 +324,37 @@ impl GridViewState {
 
         let nav = gtk::ListBox::new();
         nav.add_css_class("navigation-sidebar");
-        let items = [
-            format!("Sheet 1 · {}", eval.title),
+
+        for (idx, name) in sheets.iter().enumerate() {
+            let marker = if idx == active { "● " } else { "○ " };
+            let row = gtk::ListBoxRow::new();
+            row.set_widget_name(&idx.to_string());
+            let lbl = gtk::Label::builder()
+                .label(format!("{marker}{name}"))
+                .xalign(0.0)
+                .margin_top(6)
+                .margin_bottom(6)
+                .margin_start(10)
+                .margin_end(10)
+                .build();
+            row.set_child(Some(&lbl));
+            nav.append(&row);
+        }
+
+        let state = self.clone();
+        nav.connect_row_activated(move |_, row| {
+            if let Ok(idx) = row.widget_name().parse::<usize>() {
+                state.doc.borrow_mut().switch_sheet(idx);
+                state.selected.set((0, 0));
+                state.rebuild_grid();
+                (state.on_update)();
+            }
+        });
+
+        for item in [
             format!("Grid: {} rows × {} cols", eval.row_count, eval.col_count),
             format!("Active formulas: {formula_count}"),
-        ];
-        for item in items {
+        ] {
             let lbl = gtk::Label::builder()
                 .label(item)
                 .xalign(0.0)
@@ -290,6 +363,7 @@ impl GridViewState {
                 .margin_start(10)
                 .margin_end(10)
                 .build();
+            lbl.add_css_class("dim-label");
             nav.append(&lbl);
         }
         gtk::ScrolledWindow::builder().vexpand(true).child(&nav).build()
