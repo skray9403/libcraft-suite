@@ -7,10 +7,14 @@ use libcraft_gtk::adw::prelude::*;
 use libcraft_gtk::{adw, gtk};
 
 #[derive(Clone)]
+const MAX_VISIBLE_ROWS: usize = 60;
+const MAX_VISIBLE_COLS: usize = 26;
+
 pub struct GridViewState {
     pub root: gtk::Box,
     pub doc: Rc<RefCell<GridDocument>>,
     pub selected: Rc<Cell<(usize, usize)>>,
+    row_offset: Rc<Cell<usize>>,
     ref_lbl: gtk::Label,
     fx_entry: gtk::Entry,
     sheet_bar: gtk::Box,
@@ -35,6 +39,7 @@ impl GridViewState {
     pub fn new(on_update: Rc<dyn Fn()>) -> Self {
         let doc = Rc::new(RefCell::new(GridDocument::sample()));
         let selected = Rc::new(Cell::new((4_usize, 2_usize)));
+        let row_offset = Rc::new(Cell::new(0_usize));
 
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -84,6 +89,7 @@ impl GridViewState {
             root,
             doc,
             selected,
+            row_offset,
             ref_lbl,
             fx_entry,
             sheet_bar,
@@ -169,6 +175,7 @@ impl GridViewState {
                 btn.connect_clicked(move |_| {
                     state.doc.borrow_mut().switch_sheet(idx);
                     state.selected.set((0, 0));
+                    state.row_offset.set(0);
                     state.rebuild_grid();
                     (state.on_update)();
                 });
@@ -181,6 +188,7 @@ impl GridViewState {
                 let next_num = state.doc.borrow().sheets.len() + 1;
                 state.doc.borrow_mut().add_sheet(format!("Sheet{next_num}"));
                 state.selected.set((0, 0));
+                    state.row_offset.set(0);
                 state.rebuild_grid();
                 (state.on_update)();
             });
@@ -215,20 +223,62 @@ impl GridViewState {
         corner.set_width_chars(4);
         grid.attach(&corner, 0, 0, 1, 1);
 
-        for c in 0..eval.col_count {
+        let total_rows = eval.row_count;
+        let vis_cols = eval.col_count.min(MAX_VISIBLE_COLS);
+        let mut r_start = self.row_offset.get();
+        if r_start >= total_rows {
+            r_start = 0;
+            self.row_offset.set(0);
+        }
+        let r_end = (r_start + MAX_VISIBLE_ROWS).min(total_rows);
+
+        if total_rows > MAX_VISIBLE_ROWS {
+            let sep = gtk::Separator::new(gtk::Orientation::Vertical);
+            self.sheet_bar.append(&sep);
+
+            let prev_btn = gtk::Button::with_label("◀");
+            prev_btn.add_css_class("flat");
+            prev_btn.set_sensitive(r_start > 0);
+            let st_p = self.clone();
+            prev_btn.connect_clicked(move |_| {
+                let cur = st_p.row_offset.get();
+                st_p.row_offset.set(cur.saturating_sub(MAX_VISIBLE_ROWS));
+                st_p.rebuild_grid();
+            });
+            self.sheet_bar.append(&prev_btn);
+
+            let rng_lbl = gtk::Label::new(Some(&format!("Rows {}–{} / {}", r_start + 1, r_end, total_rows)));
+            rng_lbl.add_css_class("dim-label");
+            self.sheet_bar.append(&rng_lbl);
+
+            let next_btn = gtk::Button::with_label("▶");
+            next_btn.add_css_class("flat");
+            next_btn.set_sensitive(r_end < total_rows);
+            let st_n = self.clone();
+            next_btn.connect_clicked(move |_| {
+                let cur = st_n.row_offset.get();
+                if cur + MAX_VISIBLE_ROWS < total_rows {
+                    st_n.row_offset.set(cur + MAX_VISIBLE_ROWS);
+                    st_n.rebuild_grid();
+                }
+            });
+            self.sheet_bar.append(&next_btn);
+        }
+
+        for c in 0..vis_cols {
             let lbl = gtk::Label::new(Some(&col_label(c)));
             lbl.add_css_class("heading");
             lbl.set_hexpand(true);
             grid.attach(&lbl, (c + 1) as i32, 0, 1, 1);
         }
 
-        for r in 0..eval.row_count {
+        for (vis_idx, r) in (r_start..r_end).enumerate() {
             let row_hdr = gtk::Label::new(Some(&(r + 1).to_string()));
             row_hdr.add_css_class("dim-label");
             row_hdr.set_width_chars(4);
-            grid.attach(&row_hdr, 0, (r + 1) as i32, 1, 1);
+            grid.attach(&row_hdr, 0, (vis_idx + 1) as i32, 1, 1);
 
-            for c in 0..eval.col_count {
+            for c in 0..vis_cols {
                 let display_val = eval
                     .evaluated
                     .get(r)
@@ -263,7 +313,7 @@ impl GridViewState {
                     (state.on_update)();
                 });
 
-                grid.attach(&btn, (c + 1) as i32, (r + 1) as i32, 1, 1);
+                grid.attach(&btn, (c + 1) as i32, (vis_idx + 1) as i32, 1, 1);
             }
         }
 
@@ -290,6 +340,7 @@ impl GridViewState {
 
         *self.doc.borrow_mut() = doc;
         self.selected.set((0, 0));
+        self.row_offset.set(0);
         self.rebuild_grid();
         (self.on_update)();
         Ok(title)
@@ -366,6 +417,7 @@ impl GridViewState {
             if let Ok(idx) = row.widget_name().parse::<usize>() {
                 state.doc.borrow_mut().switch_sheet(idx);
                 state.selected.set((0, 0));
+                    state.row_offset.set(0);
                 state.rebuild_grid();
                 (state.on_update)();
             }

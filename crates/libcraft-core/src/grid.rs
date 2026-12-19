@@ -265,9 +265,12 @@ fn eval_cell(rows: &[Vec<String>], r: usize, c: usize, depth: usize) -> String {
     }
 }
 
-fn eval_cell_num(rows: &[Vec<String>], r: usize, c: usize, depth: usize) -> Option<f64> {
+fn eval_cell_num(rows: &[Vec<String>], r: usize, c: usize, depth: usize) -> Result<Option<f64>, String> {
     let s = eval_cell(rows, r, c, depth);
-    parse_numeric(&s)
+    if s.starts_with('#') {
+        return Err(s);
+    }
+    Ok(parse_numeric(&s))
 }
 
 fn parse_numeric(s: &str) -> Option<f64> {
@@ -324,7 +327,7 @@ fn parse_cell_ref(token: &str) -> Option<(usize, usize)> {
     Some((row - 1, col - 1))
 }
 
-fn collect_range_values(rows: &[Vec<String>], arg: &str, depth: usize) -> Vec<f64> {
+fn collect_range_values(rows: &[Vec<String>], arg: &str, depth: usize) -> Result<Vec<f64>, String> {
     let mut vals = Vec::new();
     for part in arg.split(',') {
         let p = part.trim();
@@ -334,21 +337,21 @@ fn collect_range_values(rows: &[Vec<String>], arg: &str, depth: usize) -> Vec<f6
                 let (c_lo, c_hi) = (c1.min(c2), c1.max(c2));
                 for r in r_lo..=r_hi {
                     for c in c_lo..=c_hi {
-                        if let Some(v) = eval_cell_num(rows, r, c, depth) {
+                        if let Some(v) = eval_cell_num(rows, r, c, depth)? {
                             vals.push(v);
                         }
                     }
                 }
             }
         } else if let Some((r, c)) = parse_cell_ref(p) {
-            if let Some(v) = eval_cell_num(rows, r, c, depth) {
+            if let Some(v) = eval_cell_num(rows, r, c, depth)? {
                 vals.push(v);
             }
         } else if let Some(v) = parse_numeric(p) {
             vals.push(v);
         }
     }
-    vals
+    Ok(vals)
 }
 
 fn eval_func_call(rows: &[Vec<String>], expr: &str, depth: usize) -> Option<Result<f64, String>> {
@@ -379,7 +382,10 @@ fn eval_func_call(rows: &[Vec<String>], expr: &str, depth: usize) -> Option<Resu
                 continue;
             }
             let inner = &s[func.len()..s.len() - 1];
-            let vals = collect_range_values(rows, inner, depth);
+            let vals = match collect_range_values(rows, inner, depth) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
             return Some(match func {
                 "SUM(" => Ok(vals.iter().sum()),
                 "AVERAGE(" | "AVG(" => {
@@ -408,13 +414,17 @@ fn eval_arith(rows: &[Vec<String>], expr: &str, depth: usize) -> Result<f64, Str
     if s.is_empty() {
         return Ok(0.0);
     }
-    // Split on top-level '+' or '-' (rightmost for left-associativity)
+    // Split on top-level binary '+' or '-' (rightmost for left-associativity, skipping unary signs)
     let mut paren = 0_i32;
     for (i, ch) in s.char_indices().rev() {
         match ch {
             ')' => paren += 1,
             '(' => paren -= 1,
             '+' | '-' if paren == 0 && i > 0 => {
+                let prev = s[..i].trim_end().chars().last();
+                if matches!(prev, None | Some('+' | '-' | '*' | '/' | '(')) {
+                    continue;
+                }
                 let lhs = eval_arith(rows, &s[..i], depth)?;
                 let rhs = eval_arith(rows, &s[i + 1..], depth)?;
                 return Ok(if ch == '+' { lhs + rhs } else { lhs - rhs });
@@ -439,6 +449,12 @@ fn eval_arith(rows: &[Vec<String>], expr: &str, depth: usize) -> Result<f64, Str
             _ => {}
         }
     }
+    if let Some(rest) = s.strip_prefix('-') {
+        return Ok(-eval_arith(rows, rest, depth)?);
+    }
+    if let Some(rest) = s.strip_prefix('+') {
+        return eval_arith(rows, rest, depth);
+    }
     if let Some(res) = eval_func_call(rows, s, depth) {
         return res;
     }
@@ -446,7 +462,7 @@ fn eval_arith(rows: &[Vec<String>], expr: &str, depth: usize) -> Result<f64, Str
         return eval_arith(rows, &s[1..s.len() - 1], depth);
     }
     if let Some((r, c)) = parse_cell_ref(s) {
-        return Ok(eval_cell_num(rows, r, c, depth).unwrap_or(0.0));
+        return Ok(eval_cell_num(rows, r, c, depth)?.unwrap_or(0.0));
     }
     parse_numeric(s).ok_or_else(|| "#VALUE!".into())
 }
@@ -772,7 +788,7 @@ mod tests {
 
     #[test]
     fn grid_nested_formulas_and_error_guards() {
-        let mut doc = GridDocument::from_csv(
+        let doc = GridDocument::from_csv(
             "Edge.csv",
             "A,B\n10,20\n=SUM(A2:B2)+10,=AVERAGE(A2:B2)*2\n=10/0,=B5\n=A5,=(SUM(A2:B2)+10)/2\n",
         );
@@ -781,11 +797,20 @@ mod tests {
         assert_eq!(eval.evaluated[2][1], "30");
         assert_eq!(eval.evaluated[3][0], "#DIV/0!");
         assert_eq!(eval.evaluated[4][1], "20");
-        // Verify circular reference terminates cleanly without stack overflow
-        doc.rows[3][1] = "=A5".into();
-        doc.rows[4][0] = "=B4".into();
-        let eval_cyc = doc.evaluate();
-        assert!(eval_cyc.evaluated[3][1] == "#CYCLE!" || eval_cyc.evaluated[3][1] == "0");
+        // Verify unary minus and strict #DIV/0! + #CYCLE! propagation
+        let doc2 = GridDocument::from_csv(
+            "UnaryAndErr.csv",
+            "A,B\n=10*-2,=10/-2\n=-5+3,=10/0\n=B3+5,\"=SUM(B3,10)\"\n=B5,=A5\n",
+        );
+        let eval2 = doc2.evaluate();
+        assert_eq!(eval2.evaluated[1][0], "-20");
+        assert_eq!(eval2.evaluated[1][1], "-5");
+        assert_eq!(eval2.evaluated[2][0], "-2");
+        assert_eq!(eval2.evaluated[2][1], "#DIV/0!");
+        assert_eq!(eval2.evaluated[3][0], "#DIV/0!");
+        assert_eq!(eval2.evaluated[3][1], "#DIV/0!");
+        assert_eq!(eval2.evaluated[4][0], "#CYCLE!");
+        assert_eq!(eval2.evaluated[4][1], "#CYCLE!");
     }
 
     #[test]
