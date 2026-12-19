@@ -131,6 +131,43 @@ impl FigViewState {
         }
     }
 
+    pub fn add_node_kind(&self, kind: &str) {
+        let mut scene = self.scene.borrow_mut();
+        let n = scene.nodes.len() + 1;
+        let is_frame = kind.eq_ignore_ascii_case("FRAME");
+        scene.nodes.push(libcraft_core::fig::FigNode {
+            id: format!("n_{n}"),
+            name: format!("{} {n}", if is_frame { "Frame" } else { "Layer" }),
+            kind: kind.to_ascii_uppercase(),
+            x: if is_frame { 20.0 } else { 40.0 + ((n as f32 * 16.0) % 120.0) },
+            y: 40.0 + ((n as f32 * 24.0) % 240.0),
+            width: if is_frame { 350.0 } else { 140.0 },
+            height: if is_frame { 120.0 } else { 64.0 },
+            fill_hex: if is_frame { "#2A2A35".into() } else { "#E8DEF8".into() },
+            corner_radius: if is_frame { 18.0 } else { 12.0 },
+        });
+        self.selected_idx.set(Some(scene.nodes.len() - 1));
+    }
+
+    pub fn auto_layout(&self) {
+        let mut scene = self.scene.borrow_mut();
+        let mut cursor_y = 24.0_f32;
+        let pad_x = 20.0_f32;
+        let gap = 14.0_f32;
+        let max_w = (scene.width - pad_x * 2.0).max(80.0);
+        for node in &mut scene.nodes {
+            node.x = pad_x;
+            node.y = cursor_y;
+            if node.width > max_w {
+                node.width = max_w;
+            }
+            cursor_y += node.height + gap;
+        }
+        if cursor_y + 24.0 > scene.height {
+            scene.height = cursor_y + 24.0;
+        }
+    }
+
     pub fn add_sample_rect(&self) {
         let mut scene = self.scene.borrow_mut();
         let n = scene.nodes.len() + 1;

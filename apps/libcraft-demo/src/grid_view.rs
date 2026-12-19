@@ -134,6 +134,26 @@ impl GridViewState {
         state
     }
 
+    pub fn insert_formula(&self, func_name: &str) {
+        let (r, c) = self.selected.get();
+        let col = col_label(c);
+        let end_row = r.max(2);
+        let formula = format!("={func_name}({col}2:{col}{end_row})");
+        {
+            let mut doc = self.doc.borrow_mut();
+            while doc.rows.len() <= r {
+                doc.rows.push(Vec::new());
+            }
+            while doc.rows[r].len() <= c {
+                doc.rows[r].push(String::new());
+            }
+            doc.rows[r][c] = formula.clone();
+            doc.sync_active_sheet();
+        }
+        self.fx_entry.set_text(&formula);
+        self.rebuild_grid();
+    }
+
     pub fn rebuild_grid(&self) {
         while let Some(child) = self.sheet_bar.first_child() {
             self.sheet_bar.remove(&child);

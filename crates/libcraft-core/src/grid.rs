@@ -351,13 +351,36 @@ fn collect_range_values(rows: &[Vec<String>], arg: &str, depth: usize) -> Vec<f6
     vals
 }
 
-fn eval_formula(rows: &[Vec<String>], expr: &str, depth: usize) -> Result<f64, String> {
-    let upper = expr.to_ascii_uppercase();
+fn eval_func_call(rows: &[Vec<String>], expr: &str, depth: usize) -> Option<Result<f64, String>> {
+    let s = expr.trim();
+    if !s.ends_with(')') {
+        return None;
+    }
+    let upper = s.to_ascii_uppercase();
     for func in ["SUM(", "AVERAGE(", "AVG(", "MIN(", "MAX(", "COUNT("] {
-        if upper.starts_with(func) && expr.ends_with(')') {
-            let inner = &expr[func.len()..expr.len() - 1];
+        if upper.starts_with(func) {
+            // Verify the opening '(' matches the final ')'
+            let mut paren = 0_i32;
+            let mut wraps_entire = true;
+            for (idx, ch) in s[func.len() - 1..].char_indices() {
+                match ch {
+                    '(' => paren += 1,
+                    ')' => {
+                        paren -= 1;
+                        if paren == 0 && idx + func.len() < s.len() {
+                            wraps_entire = false;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !wraps_entire || paren != 0 {
+                continue;
+            }
+            let inner = &s[func.len()..s.len() - 1];
             let vals = collect_range_values(rows, inner, depth);
-            return match func {
+            return Some(match func {
                 "SUM(" => Ok(vals.iter().sum()),
                 "AVERAGE(" | "AVG(" => {
                     if vals.is_empty() {
@@ -366,13 +389,17 @@ fn eval_formula(rows: &[Vec<String>], expr: &str, depth: usize) -> Result<f64, S
                         Ok(vals.iter().sum::<f64>() / vals.len() as f64)
                     }
                 }
-                "MIN(" => Ok(vals.into_iter().fold(f64::INFINITY, f64::min).min(f64::MAX)),
-                "MAX(" => Ok(vals.into_iter().fold(f64::NEG_INFINITY, f64::max).max(f64::MIN)),
+                "MIN(" => Ok(if vals.is_empty() { 0.0 } else { vals.into_iter().fold(f64::INFINITY, f64::min) }),
+                "MAX(" => Ok(if vals.is_empty() { 0.0 } else { vals.into_iter().fold(f64::NEG_INFINITY, f64::max) }),
                 "COUNT(" => Ok(vals.len() as f64),
                 _ => Err("#NAME?".into()),
-            };
+            });
         }
     }
+    None
+}
+
+fn eval_formula(rows: &[Vec<String>], expr: &str, depth: usize) -> Result<f64, String> {
     eval_arith(rows, expr, depth)
 }
 
@@ -411,6 +438,9 @@ fn eval_arith(rows: &[Vec<String>], expr: &str, depth: usize) -> Result<f64, Str
             }
             _ => {}
         }
+    }
+    if let Some(res) = eval_func_call(rows, s, depth) {
+        return res;
     }
     if s.starts_with('(') && s.ends_with(')') {
         return eval_arith(rows, &s[1..s.len() - 1], depth);
@@ -738,6 +768,24 @@ mod tests {
         let eval2 = parsed.evaluate();
         assert_eq!(eval2.rows[4][2], "=SUM(C2:C4)");
         assert_eq!(eval2.evaluated[4][2], "4500");
+    }
+
+    #[test]
+    fn grid_nested_formulas_and_error_guards() {
+        let mut doc = GridDocument::from_csv(
+            "Edge.csv",
+            "A,B\n10,20\n=SUM(A2:B2)+10,=AVERAGE(A2:B2)*2\n=10/0,=B5\n=A5,=(SUM(A2:B2)+10)/2\n",
+        );
+        let eval = doc.evaluate();
+        assert_eq!(eval.evaluated[2][0], "40");
+        assert_eq!(eval.evaluated[2][1], "30");
+        assert_eq!(eval.evaluated[3][0], "#DIV/0!");
+        assert_eq!(eval.evaluated[4][1], "20");
+        // Verify circular reference terminates cleanly without stack overflow
+        doc.rows[3][1] = "=A5".into();
+        doc.rows[4][0] = "=B4".into();
+        let eval_cyc = doc.evaluate();
+        assert!(eval_cyc.evaluated[3][1] == "#CYCLE!" || eval_cyc.evaluated[3][1] == "0");
     }
 
     #[test]

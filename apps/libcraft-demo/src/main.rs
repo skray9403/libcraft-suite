@@ -91,6 +91,7 @@ const APPS: [AppMeta; 4] = [
 
 struct LoadedPdf {
     filename: String,
+    source_path: std::path::PathBuf,
     doc: PdfDocument,
     current_page: usize,
 }
@@ -177,7 +178,14 @@ fn build_window(
         .margin_end(10)
         .build();
     format_bar.add_css_class("toolbar");
-    shell.add_top_toolbar(&format_bar);
+    let format_scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(false)
+        .child(&format_bar)
+        .build();
+    shell.add_top_toolbar(&format_scroller);
 
     let tabs: Rc<RefCell<Vec<Rc<TabSession>>>> = Rc::new(RefCell::new(Vec::new()));
     let syncing_switcher = Rc::new(Cell::new(false));
@@ -374,6 +382,7 @@ fn build_window(
                         let count = doc.page_count();
                         *tab.loaded_pdf.borrow_mut() = Some(LoadedPdf {
                             filename: filename.clone(),
+                            source_path: path.to_path_buf(),
                             doc,
                             current_page: 0,
                         });
@@ -474,7 +483,15 @@ fn build_window(
                     CraftAppKind::LibWord => tab.word_state.save_to_path(&path),
                     CraftAppKind::LibGrid => tab.grid_state.save_to_path(&path),
                     CraftAppKind::LibFig => tab.fig_state.save_to_path(&path),
-                    _ => Ok(()),
+                    CraftAppKind::LibPDF => {
+                        if let Some(pdf) = tab.loaded_pdf.borrow().as_ref() {
+                            std::fs::copy(&pdf.source_path, &path)
+                                .map(|_| ())
+                                .map_err(|e| format!("Failed to save PDF: {e}"))
+                        } else {
+                            Err("No PDF is currently open to save".into())
+                        }
+                    }
                 };
                 match res {
                     Ok(()) => toast_overlay
@@ -565,8 +582,38 @@ fn build_window(
                         tab.canvas.set_zoom(1.0);
                     }
                 }
+                "file.print" if kind == CraftAppKind::LibPDF => {
+                    if let Some(pdf) = tab.loaded_pdf.borrow().as_ref() {
+                        let uri = format!("file://{}", pdf.source_path.display());
+                        match gtk::gio::AppInfo::launch_default_for_uri(&uri, None::<&gtk::gio::AppLaunchContext>) {
+                            Ok(()) => toast_overlay.add_toast(adw::Toast::new("Opened PDF in system viewer for printing")),
+                            Err(e) => toast_overlay.add_toast(adw::Toast::new(&format!("Print launch failed: {e}"))),
+                        }
+                    } else {
+                        toast_overlay.add_toast(adw::Toast::new("Open a PDF before printing"));
+                    }
+                }
+                "formula.sum" if kind == CraftAppKind::LibGrid => {
+                    tab.grid_state.insert_formula("SUM");
+                }
+                "formula.avg" if kind == CraftAppKind::LibGrid => {
+                    tab.grid_state.insert_formula("AVERAGE");
+                }
+                "tool.frame" if kind == CraftAppKind::LibFig => {
+                    tab.fig_state.add_node_kind("FRAME");
+                    render_fig_ui(&tab);
+                }
+                "tool.rect" | "tool.pen" if kind == CraftAppKind::LibFig => {
+                    tab.fig_state.add_node_kind("RECTANGLE");
+                    render_fig_ui(&tab);
+                }
+                "layout.auto" if kind == CraftAppKind::LibFig => {
+                    tab.fig_state.auto_layout();
+                    render_fig_ui(&tab);
+                    toast_overlay.add_toast(adw::Toast::new("Applied Auto Layout"));
+                }
                 _ => {
-                    toast_overlay.add_toast(adw::Toast::new(&format!("Executed {cmd}")));
+                    toast_overlay.add_toast(adw::Toast::new(&format!("Not available in this app: {cmd}")));
                 }
             }
         })
@@ -973,6 +1020,14 @@ fn build_window(
             Box::new(move || run_command("view.zoomReset")),
         );
     }
+    {
+        let run_command = Rc::clone(&run_command);
+        add_action("edit-undo", Box::new(move || run_command("edit.undo")));
+    }
+    {
+        let run_command = Rc::clone(&run_command);
+        add_action("edit-redo", Box::new(move || run_command("edit.redo")));
+    }
 
     let quit_act = gtk::gio::SimpleAction::new("quit", None);
     let app_c = app.clone();
@@ -986,6 +1041,8 @@ fn build_window(
     app.set_accels_for_action("win.command-palette", &["<Primary>k"]);
     app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
     app.set_accels_for_action("win.toggle-left-sidebar", &["F9"]);
+    app.set_accels_for_action("win.edit-undo", &["<Primary>z"]);
+    app.set_accels_for_action("win.edit-redo", &["<Primary><Shift>z", "<Primary>y"]);
 
     let open_external_path: Rc<dyn Fn(&std::path::Path)> = {
         let create_tab = Rc::clone(&create_tab);
