@@ -6,10 +6,10 @@ use libcraft_core::grid::GridDocument;
 use libcraft_gtk::adw::prelude::*;
 use libcraft_gtk::{adw, gtk};
 
-#[derive(Clone)]
 const MAX_VISIBLE_ROWS: usize = 60;
 const MAX_VISIBLE_COLS: usize = 26;
 
+#[derive(Clone)]
 pub struct GridViewState {
     pub root: gtk::Box,
     pub doc: Rc<RefCell<GridDocument>>,
