@@ -72,6 +72,29 @@ pub fn render_preview_rgba8(width: u32, height: u32, accent_rgb: [u8; 3]) -> Vec
     buf
 }
 
+
+/// Maximum uncompressed size allowed for a single ZIP archive entry (32 MiB)
+/// to protect against ZIP-bomb decompression DoS on Android and Fedora.
+pub(crate) const MAX_ARCHIVE_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(crate) fn read_zip_entry_capped<R: std::io::Read>(
+    reader: R,
+    entry_name: &str,
+) -> Result<String, String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    reader
+        .take(MAX_ARCHIVE_ENTRY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading {entry_name}: {e}"))?;
+    if buf.len() as u64 > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(format!(
+            "{entry_name} exceeds maximum allowed uncompressed size (32 MiB)"
+        ));
+    }
+    String::from_utf8(buf).map_err(|_| format!("{entry_name} is not valid UTF-8"))
+}
+
 #[cfg(target_os = "android")]
 mod android_jni {
     use jni::JNIEnv;
@@ -83,19 +106,32 @@ mod android_jni {
     use crate::pdf::PdfDocument;
     use crate::word::WordDocument;
 
+    /// Maximum single JNI byte-array payload accepted from managed code (64 MiB).
+    const MAX_JNI_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+    fn read_jbyte_array_capped<'local>(
+        env: &JNIEnv<'local>,
+        arr: JByteArray<'local>,
+    ) -> Option<Vec<u8>> {
+        let len = env.get_array_length(&arr).ok()?;
+        if len < 0 || (len as usize) > MAX_JNI_INPUT_BYTES {
+            return None;
+        }
+        env.convert_byte_array(arr).ok()
+    }
+
     #[no_mangle]
     pub extern "system" fn Java_io_github_skray9403_libcraft_NativeBridge_engineVersion<'local>(
         env: JNIEnv<'local>,
         _class: JClass<'local>,
     ) -> jstring {
-        let out = env
-            .new_string(concat!(
-                "libcraft-core ",
-                env!("CARGO_PKG_VERSION"),
-                " (hayro + OOXML + Calc + tiny-skia)"
-            ))
-            .expect("valid JNI string");
-        out.into_raw()
+        env.new_string(concat!(
+            "libcraft-core ",
+            env!("CARGO_PKG_VERSION"),
+            " (hayro + OOXML + Calc + tiny-skia)"
+        ))
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
     }
 
     // --- LibPDF (hayro) ---
@@ -106,7 +142,7 @@ mod android_jni {
         _class: JClass<'local>,
         pdf_bytes: JByteArray<'local>,
     ) -> jint {
-        let Ok(bytes) = env.convert_byte_array(pdf_bytes) else {
+        let Some(bytes) = read_jbyte_array_capped(&env, pdf_bytes) else {
             return -1;
         };
         match PdfDocument::open_bytes(bytes) {
@@ -131,7 +167,7 @@ mod android_jni {
         if page_index < 0 {
             return empty();
         }
-        let Ok(bytes) = env.convert_byte_array(pdf_bytes) else {
+        let Some(bytes) = read_jbyte_array_capped(&env, pdf_bytes) else {
             return empty();
         };
         let Ok(doc) = PdfDocument::open_bytes(bytes) else {
@@ -163,7 +199,7 @@ mod android_jni {
                 .map(|s| s.into_raw())
                 .unwrap_or(std::ptr::null_mut())
         };
-        let Ok(bytes) = env.convert_byte_array(docx_bytes) else {
+        let Some(bytes) = read_jbyte_array_capped(&env, docx_bytes) else {
             return empty(&env);
         };
         let title_str: String = env
@@ -297,7 +333,7 @@ mod android_jni {
                 .map(|s| s.into_raw())
                 .unwrap_or(std::ptr::null_mut())
         };
-        let Ok(bytes) = env.convert_byte_array(xlsx_bytes) else {
+        let Some(bytes) = read_jbyte_array_capped(&env, xlsx_bytes) else {
             return empty(&env);
         };
         let title_str: String = env
@@ -385,7 +421,7 @@ mod android_jni {
                 .map(|s| s.into_raw())
                 .unwrap_or(std::ptr::null_mut())
         };
-        let Ok(bytes) = env.convert_byte_array(fig_bytes) else {
+        let Some(bytes) = read_jbyte_array_capped(&env, fig_bytes) else {
             return empty(&env);
         };
         let title_str: String = env
@@ -434,5 +470,21 @@ mod android_jni {
         env.byte_array_from_slice(&packed)
             .map(|a| a.into_raw())
             .unwrap_or_else(|_| empty(&env))
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn zip_entry_cap_accepts_valid_and_rejects_oversized() {
+        let ok = read_zip_entry_capped(b"hello world".as_slice(), "test.xml").unwrap();
+        assert_eq!(ok, "hello world");
+
+        let huge = std::io::repeat(b'A').take(MAX_ARCHIVE_ENTRY_BYTES + 16);
+        let err = read_zip_entry_capped(huge, "bomb.xml").unwrap_err();
+        assert!(err.contains("exceeds maximum allowed uncompressed size"));
     }
 }

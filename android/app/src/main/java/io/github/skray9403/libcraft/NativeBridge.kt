@@ -1,6 +1,7 @@
 package io.github.skray9403.libcraft
 
 import android.graphics.Bitmap
+import androidx.annotation.Keep
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import org.json.JSONArray
@@ -41,34 +42,35 @@ data class FigSceneState(
     val nodes: List<FigNodeInfo>,
 )
 
+@Keep
 object NativeBridge {
     init {
         runCatching { System.loadLibrary("libcraft_core") }
     }
 
-    external fun engineVersion(): String
+    private external fun engineVersion(): String
 
     // LibPDF (hayro)
-    external fun pdfPageCount(pdfBytes: ByteArray): Int
-    external fun renderPdfPage(pdfBytes: ByteArray, pageIndex: Int, scale: Float): ByteArray
+    private external fun pdfPageCount(pdfBytes: ByteArray): Int
+    private external fun renderPdfPage(pdfBytes: ByteArray, pageIndex: Int, scale: Float): ByteArray
 
     // LibWord (OOXML .docx + PDF export)
-    external fun wordParseDocx(docxBytes: ByteArray, title: String): String
-    external fun wordBuildDocx(title: String, markedText: String): ByteArray
-    external fun wordBuildPdf(title: String, markedText: String): ByteArray
-    external fun wordStatsJson(markedText: String): String
+    private external fun wordParseDocx(docxBytes: ByteArray, title: String): String
+    private external fun wordBuildDocx(title: String, markedText: String): ByteArray
+    private external fun wordBuildPdf(title: String, markedText: String): ByteArray
+    private external fun wordStatsJson(markedText: String): String
 
     // LibGrid (.xlsx / .csv + Calc Engine)
-    external fun gridSampleJson(): String
-    external fun gridEvalJson(rawGridJson: String): String
-    external fun gridOpenXlsx(xlsxBytes: ByteArray, title: String): String
-    external fun gridOpenCsv(csvText: String, title: String): String
-    external fun gridBuildXlsx(rawGridJson: String): ByteArray
+    private external fun gridSampleJson(): String
+    private external fun gridEvalJson(rawGridJson: String): String
+    private external fun gridOpenXlsx(xlsxBytes: ByteArray, title: String): String
+    private external fun gridOpenCsv(csvText: String, title: String): String
+    private external fun gridBuildXlsx(rawGridJson: String): ByteArray
 
     // LibFig (.figcraft + tiny-skia)
-    external fun figSampleJson(): String
-    external fun figParseArchive(figBytes: ByteArray, title: String): String
-    external fun figRenderPage(figJson: String, selectedIdx: Int, scale: Float): ByteArray
+    private external fun figSampleJson(): String
+    private external fun figParseArchive(figBytes: ByteArray, title: String): String
+    private external fun figRenderPage(figJson: String, selectedIdx: Int, scale: Float): ByteArray
 
     fun safeEngineVersion(): String =
         runCatching { engineVersion() }.getOrElse { "libcraft-core (preview)" }
@@ -148,9 +150,11 @@ object NativeBridge {
         val buf = ByteBuffer.wrap(packed)
         val w = buf.int
         val h = buf.int
-        if (w <= 0 || h <= 0 || packed.size < 8 + w * h * 4) return null
+        if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return null
+        val byteCount = w.toLong() * h.toLong() * 4L
+        if (byteCount > (Int.MAX_VALUE - 8).toLong() || packed.size.toLong() < 8L + byteCount) return null
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        bmp.copyPixelsFromBuffer(ByteBuffer.wrap(packed, 8, w * h * 4))
+        bmp.copyPixelsFromBuffer(ByteBuffer.wrap(packed, 8, byteCount.toInt()))
         return bmp.asImageBitmap()
     }
 

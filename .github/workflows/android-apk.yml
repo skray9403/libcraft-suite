@@ -57,9 +57,16 @@ jobs:
         with:
           gradle-version: "9.6.0"
 
-      - name: Assemble Android Debug APK
+      - name: Assemble Android Release & Debug APKs
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleRelease assembleDebug --no-daemon
+
+      - name: Upload Android Release APK (R8 Minified)
+        uses: actions/upload-artifact@v4
+        with:
+          name: libcraft-android-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
 
       - name: Upload Android Debug APK
         uses: actions/upload-artifact@v4

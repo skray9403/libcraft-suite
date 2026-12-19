@@ -1,7 +1,7 @@
 //! Pure-Rust `.figcraft` document parser & `tiny-skia` 2D vector artboard renderer
 //! for LibFig across Android (JNI) and Fedora (GTK4).
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 
 use serde::{Deserialize, Serialize};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
@@ -122,12 +122,10 @@ impl FigScene {
         let json_text = if bytes.starts_with(b"PK\x03\x04") {
             let mut archive = ZipArchive::new(Cursor::new(bytes))
                 .map_err(|e| format!("Invalid .figcraft archive: {e}"))?;
-            let mut doc = archive
+            let doc = archive
                 .by_name("document.json")
                 .map_err(|_| "Missing document.json in .figcraft archive".to_string())?;
-            let mut s = String::new();
-            doc.read_to_string(&mut s).map_err(|e| e.to_string())?;
-            s
+            crate::read_zip_entry_capped(doc, "document.json")?
         } else {
             String::from_utf8(bytes.to_vec()).map_err(|_| "Unsupported .figcraft encoding".to_string())?
         };

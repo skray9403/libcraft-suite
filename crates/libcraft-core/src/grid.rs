@@ -1,7 +1,7 @@
 //! Pure-Rust spreadsheet model, `.xlsx` / `.csv` reader & writer, and formula evaluator
 //! for LibGrid across Android (JNI) and Fedora (GTK4).
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -153,18 +153,19 @@ impl GridDocument {
         let mut archive =
             ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Invalid .xlsx archive: {e}"))?;
 
-        let shared_strings = if let Ok(mut ss) = archive.by_name("xl/sharedStrings.xml") {
-            let mut xml = String::new();
-            ss.read_to_string(&mut xml).map_err(|e| e.to_string())?;
+        let shared_strings = if let Ok(ss) = archive.by_name("xl/sharedStrings.xml") {
+            let xml = crate::read_zip_entry_capped(ss, "xl/sharedStrings.xml")?;
             parse_shared_strings(&xml)
         } else {
             Vec::new()
         };
 
-        let sheet_names = if let Ok(mut wb) = archive.by_name("xl/workbook.xml") {
-            let mut xml = String::new();
-            let _ = wb.read_to_string(&mut xml);
-            parse_workbook_sheet_names(&xml)
+        let sheet_names = if let Ok(wb) = archive.by_name("xl/workbook.xml") {
+            if let Ok(xml) = crate::read_zip_entry_capped(wb, "xl/workbook.xml") {
+                parse_workbook_sheet_names(&xml)
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         };
@@ -172,13 +173,10 @@ impl GridDocument {
         let mut sheets = Vec::new();
         for idx in 1..=16_usize {
             let path = format!("xl/worksheets/sheet{idx}.xml");
-            let Ok(mut sheet_file) = archive.by_name(&path) else {
+            let Ok(sheet_file) = archive.by_name(&path) else {
                 break;
             };
-            let mut sheet_xml = String::new();
-            sheet_file
-                .read_to_string(&mut sheet_xml)
-                .map_err(|e| format!("Failed reading {path}: {e}"))?;
+            let sheet_xml = crate::read_zip_entry_capped(sheet_file, &path)?;
             let rows = parse_sheet_xml(&sheet_xml, &shared_strings)?;
             let name = sheet_names
                 .get(idx - 1)

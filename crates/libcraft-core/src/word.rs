@@ -1,7 +1,7 @@
 //! Pure-Rust OOXML (`.docx`) document model, reader, writer, outline extractor, and stats engine.
 //! Shared identically by Fedora (GTK4 TextView / Pango) and Android (Jetpack Compose via JNI).
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 use std::path::Path;
 
 use quick_xml::events::Event;
@@ -176,15 +176,12 @@ impl WordDocument {
         let cursor = Cursor::new(bytes);
         let mut archive = ZipArchive::new(cursor).map_err(|e| format!("Invalid .docx archive: {e}"))?;
 
-        let mut xml = String::new();
-        {
-            let mut doc_entry = archive
+        let xml = {
+            let doc_entry = archive
                 .by_name("word/document.xml")
                 .map_err(|_| "Missing word/document.xml in .docx archive".to_string())?;
-            doc_entry
-                .read_to_string(&mut xml)
-                .map_err(|e| format!("Failed reading word/document.xml: {e}"))?;
-        }
+            crate::read_zip_entry_capped(doc_entry, "word/document.xml")?
+        };
 
         let paragraphs = parse_document_xml(&xml)?;
         Ok(Self {

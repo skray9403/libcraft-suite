@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.LibCraft" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF1F3F4</item>
+    </style>
+</resources>

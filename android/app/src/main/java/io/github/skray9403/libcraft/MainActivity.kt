@@ -82,6 +82,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.runtime.produceState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -486,11 +492,16 @@ Select any text and tap **B**, *I*, or __U__ in the Format pill, toggle Preview 
     }
 
     fun applyGridCellValue(r: Int, c: Int, newVal: String) {
+        val title = gridState.title
         val updatedRows = gridState.rows.mapIndexed { ri, row ->
             if (ri == r) row.mapIndexed { ci, cell -> if (ci == c) newVal else cell } else row
         }
-        gridState = NativeBridge.safeGridEval(gridState.title, updatedRows)
         gridFormulaInput = newVal
+        scope.launch {
+            gridState = withContext(Dispatchers.Default) {
+                NativeBridge.safeGridEval(title, updatedRows)
+            }
+        }
     }
 
     PredictiveBackHandler(enabled = route != DockRoute.Root) { events ->
@@ -824,10 +835,15 @@ Select any text and tap **B**, *I*, or __U__ in the Format pill, toggle Preview 
                                 showMsg("Applied =AVERAGE(C2:C4) to $gridCell")
                             }
                             FmtPillChip("+ Row", false) {
+                                val title = gridState.title
                                 val cols = gridState.rows.firstOrNull()?.size ?: 4
                                 val newRows = gridState.rows + listOf(List(cols) { "" })
-                                gridState = NativeBridge.safeGridEval(gridState.title, newRows)
-                                showMsg("Added row ${newRows.size}")
+                                scope.launch {
+                                    gridState = withContext(Dispatchers.Default) {
+                                        NativeBridge.safeGridEval(title, newRows)
+                                    }
+                                    showMsg("Added row ${newRows.size}")
+                                }
                             }
                         }
                         SuiteApp.LibPDF -> {
@@ -930,7 +946,7 @@ Select any text and tap **B**, *I*, or __U__ in the Format pill, toggle Preview 
                 ) {
                     Column(modifier = Modifier.padding(6.dp)) {
                         Text(
-                            text = "${activeApp.label} · ${NativeBridge.safeEngineVersion()}",
+                            text = activeApp.label,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1260,13 +1276,12 @@ private fun MorphingZeroSumDock(
                     .clickable(enabled = rightW > 20f, onClick = onRightClick),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    val icon = when (route) {
-                        DockRoute.Root -> Icons.Rounded.Search
-                        DockRoute.Search -> Icons.Rounded.Close
-                        DockRoute.Inspector -> Icons.Rounded.MoreVert
-                        DockRoute.Settings -> Icons.Rounded.MoreVert
+                    val (icon, rightDesc) = when (route) {
+                        DockRoute.Root -> Icons.Rounded.Search to "Search commands"
+                        DockRoute.Search -> Icons.Rounded.Close to "Close search"
+                        DockRoute.Inspector, DockRoute.Settings -> Icons.Rounded.MoreVert to "More options"
                     }
-                    Icon(icon, contentDescription = "Right dock action")
+                    Icon(icon, contentDescription = rightDesc)
                 }
             }
         }
@@ -1326,7 +1341,14 @@ private fun RootWorkspaceContent(
     ) {
         when (activeApp) {
             SuiteApp.LibWord -> {
-                val stats = remember(wordField.text) { NativeBridge.safeWordStats(wordField.text) }
+                val stats by produceState(
+                    initialValue = WordDocStats(0, wordField.text.length, 0, 0),
+                    key1 = wordField.text,
+                ) {
+                    value = withContext(Dispatchers.Default) {
+                        NativeBridge.safeWordStats(wordField.text)
+                    }
+                }
                 val headings = remember(wordField.text) {
                     wordField.text.lines()
                         .filter { it.startsWith("#") }
@@ -1487,8 +1509,16 @@ private fun RootWorkspaceContent(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        gridState.evaluated.forEachIndexed { rIdx, cols ->
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 520.dp)
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        itemsIndexed(
+                            items = gridState.evaluated,
+                            key = { rIdx, _ -> rIdx },
+                        ) { rIdx, cols ->
                             Row {
                                 cols.forEachIndexed { cIdx, evalText ->
                                     val sel = rIdx == gridRow && cIdx == gridCol
@@ -1611,7 +1641,7 @@ private fun RootWorkspaceContent(
                             ) {
                                 Image(
                                     bitmap = figBitmap,
-                                    contentDescription = "LibFig tiny-skia Artboard",
+                                    contentDescription = "${figScene.title} artboard",
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -1672,7 +1702,9 @@ private fun SearchCommandsScreen(
             text = "${activeApp.label} Command Search",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .semantics { heading() },
         )
         filtered.forEach { (id, title) ->
             Surface(
@@ -1718,7 +1750,9 @@ private fun InspectorSubScreen(
             text = "${activeApp.label} Options",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .semantics { heading() },
         )
         items.forEach { (title, sub) ->
             Surface(
@@ -1750,11 +1784,14 @@ private fun SettingsSubScreen(
             .padding(top = 20.dp, start = 14.dp, end = 14.dp, bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        val engineInfo = remember { NativeBridge.safeEngineVersion() }
         Text(
             text = "Switch LibCraft App",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .semantics { heading() },
         )
         SuiteApp.entries.forEach { app ->
             Surface(
@@ -1778,6 +1815,26 @@ private fun SettingsSubScreen(
                     }
                 }
             }
+        }
+        Text(
+            text = "About Engine",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 4.dp)
+                .semantics { heading() },
+        )
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = engineInfo,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            )
         }
     }
 }
